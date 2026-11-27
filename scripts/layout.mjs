@@ -1410,7 +1410,44 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
     }
     placed.push({ nodes: block.nodes, anchorIndex })
   }
+  centerBranchParents(path, forward, byId, horizontal, units)
   return true
+}
+
+/**
+ * 出口 2 个以上、且没有失败出口的节点，居中到下一层子节点的中间。
+ * 挪过去会压住其他卡片时保持在主列。
+ */
+function centerBranchParents(path, forward, byId, horizontal, obstacles) {
+  const outs = new Map()
+  for (const edge of forward) {
+    if (!outs.has(edge.source)) outs.set(edge.source, [])
+    outs.get(edge.source).push(edge)
+  }
+  for (const node of path) {
+    const edges = outs.get(node.id) ?? []
+    if (edges.length < 2) continue
+    if (edges.some(edge => (edge.relations ?? []).includes('Failure'))) continue
+    const children = edges.map(edge => byId.get(edge.target)).filter(Boolean)
+    if (children.length < 2) continue
+    const crossCenter = child => {
+      const size = getNodeSize(child)
+      return horizontal ? child.position.y + size.h / 2 : child.position.x + size.w / 2
+    }
+    const centers = children.map(crossCenter)
+    const mid = (Math.min(...centers) + Math.max(...centers)) / 2
+    const size = getNodeSize(node)
+    const cross = mid - (horizontal ? size.h : size.w) / 2
+    const moved = {
+      ...node,
+      position: horizontal ? { ...node.position, y: cross } : { ...node.position, x: cross },
+    }
+    const box = boundsOf([moved])
+    const childIds = new Set(children.map(child => child.id))
+    const hit = obstacles.some(other => other.id !== node.id && !childIds.has(other.id)
+      && boxesOverlap(box, boundsOf([other])))
+    if (!hit) node.position = moved.position
+  }
 }
 
 /**

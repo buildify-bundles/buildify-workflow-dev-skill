@@ -427,11 +427,14 @@ const columnX = (flow, ids) => {
   return nodes
 }
 const rejoin = read(process.argv[2])
-const main = columnX(rejoin, ['a', 'b', 'm1', 'm2', 'c'])
-if (main[1].position.y - main[0].position.y !== 132) fail('单出口层距不是 74')
-if (main[2].position.y - main[1].position.y !== 162) fail('两个出口层距不是 104')
+const main = columnX(rejoin, ['a', 'm1', 'm2', 'c'])
+const fork = at(rejoin, 'b')
+if (fork.position.y - main[0].position.y !== 132) fail('单出口层距不是 74')
+if (main[1].position.y - fork.position.y !== 162) fail('两个出口层距不是 104')
 const tall = at(rejoin, 'tall')
-if (tall.position.y !== main[2].position.y) fail('否支路没有落到下一层')
+const mid = (main[1].position.x + tall.position.x) / 2 + 95
+if (Math.abs(fork.position.x + 95 - mid) > 0.5) fail('没有失败出口的分叉没有居中')
+if (tall.position.y !== main[1].position.y) fail('否支路没有落到下一层')
 if (tall.position.x <= main[1].position.x + 190) fail('否支路没有放到右侧')
 if (at(rejoin, 'c').position.y < tall.position.y + 400 + 74) fail('汇回点没有留在否支路下面')
 const lanes = read(process.argv[3])
@@ -476,6 +479,62 @@ then
   echo "ok   横排主流程同一行，支路在下方，长文字加大层距"
 else
   echo "FAIL 横排主列不对"; failures=$((failures + 1))
+fi
+
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["a","j","y","n","r"].map(node),
+  edges: [edge("a","j","Success"), edge("j","y","是"), edge("j","n","否"), edge("y","r","Success")],
+}))
+' "$OUT/center.json"
+expect 0 "竖排分叉居中" node "$HERE/layout.mjs" "$OUT/center.json" -o "$OUT/center-out.json"
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["a","j","y","n","f"].map(node),
+  edges: [edge("a","j","Success"), edge("j","y","是"), edge("j","n","否"), edge("j","f","Failure")],
+}))
+' "$OUT/center-fail.json"
+expect 0 "含失败出口不居中" node "$HERE/layout.mjs" "$OUT/center-fail.json" -o "$OUT/center-fail-out.json"
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "LR",
+  nodes: ["a","j","y","n"].map(node),
+  edges: [edge("a","j","Success"), edge("j","y","是"), edge("j","n","否")],
+}))
+' "$OUT/center-lr.json"
+expect 0 "横排分叉居中" node "$HERE/layout.mjs" "$OUT/center-lr.json" --direction LR -o "$OUT/center-lr-out.json"
+if node - "$OUT/center-out.json" "$OUT/center-fail-out.json" "$OUT/center-lr-out.json" <<'EOF'
+const fs = require('node:fs')
+const fail = message => { console.error(message); process.exit(1) }
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const at = (flow, id) => flow.nodes.find(node => node.id === id)
+const center = read(process.argv[2])
+const column = ['a', 'y', 'r'].map(id => at(center, id))
+if (!column.every(node => node.position.x === column[0].position.x)) fail('是支路没有留在主列')
+const yes = at(center, 'y')
+const no = at(center, 'n')
+const fork = at(center, 'j')
+const mid = (yes.position.x + no.position.x) / 2
+if (Math.abs(fork.position.x - mid) > 0.5) fail(`竖排分叉 x=${fork.position.x}，应居中到 ${mid}`)
+const kept = read(process.argv[3])
+if (at(kept, 'j').position.x !== at(kept, 'a').position.x) fail('含失败出口的分叉被挪离主列')
+const horizontal = read(process.argv[4])
+const row = ['a', 'y'].map(id => at(horizontal, id))
+if (row[0].position.y !== row[1].position.y) fail('横排主流程不在同一行')
+const side = at(horizontal, 'n')
+const parent = at(horizontal, 'j')
+const yMid = (row[1].position.y + side.position.y) / 2
+if (Math.abs(parent.position.y - yMid) > 0.5) fail(`横排分叉 y=${parent.position.y}，应居中到 ${yMid}`)
+EOF
+then
+  echo "ok   没有失败出口的分叉居中，含失败出口的留在主列"
+else
+  echo "FAIL 分叉居中不对"; failures=$((failures + 1))
 fi
 
 expect 0 "draft 看没有默认值的节点" node "$HERE/draft.mjs" "$OUT/http-js-out.json" --dir "$FIX/catalog"
