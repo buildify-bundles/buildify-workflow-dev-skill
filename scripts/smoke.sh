@@ -216,13 +216,16 @@ if grep -q "^WARNING" "$OUT/last.log"; then
   echo "FAIL 接好 Failure 后不应有 WARNING"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
 elif node -e "
 const flow=require('$OUT/http-js-out.json');
-const err=flow.nodes.find(n=>n.data?.parameters?.options?.responseStatusCode===500);
+const errs=flow.nodes.filter(n=>n.data?.parameters?.options?.responseStatusCode===500);
 const js=flow.nodes.find(n=>n.data?.name==='JsFunctionNode');
-const e=flow.edges.find(x=>x.source===js.id&&x.target===err.id);
-process.exit(e&&e.data.relations.some(r=>r.name==='Failure')?0:1)"; then
-  echo "ok   JS 的 Failure 接到了 500 应答"
+const check=flow.nodes.find(n=>n.data?.name==='ValidateNode');
+const hit=node=>errs.find(n=>flow.edges.some(e=>e.source===node.id&&e.target===n.id&&(e.data.relations||[]).some(r=>r.name==='Failure')));
+const jsErr=hit(js), checkErr=hit(check);
+const one=n=>flow.edges.filter(e=>e.target===n.id).length===1;
+process.exit(errs.length===2 && jsErr && checkErr && jsErr!==checkErr && one(jsErr) && one(checkErr)?0:1)"; then
+  echo "ok   每个 Failure 接到自己的 500 应答"
 else
-  echo "FAIL JS 的 Failure 没接到 500 应答"; failures=$((failures + 1))
+  echo "FAIL JS 的 Failure 没接到自己的 500 应答"; failures=$((failures + 1))
 fi
 sed 's/"validate":\["pathParams.id"\]/"validate":["pathParams.id"],"onError":false/' "$OUT/http-js.json" >"$OUT/http-js-off.json"
 expect 0 "onError false 时照常生成" node "$HERE/build.mjs" "$OUT/http-js-off.json" -o "$OUT/http-js-off-out.json" --dir "$FIX/catalog" --no-layout
@@ -231,6 +234,133 @@ if grep -q "走不到 Webhook 响应" "$OUT/last.log" && grep -q "组装结果 �
 else
   echo "FAIL 预校验没提示走不到应答的出口"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
 fi
+
+sed 's/"validate":\["pathParams.id"\]/"validate":["pathParams.id"],"errorShared":true/' "$OUT/http-js.json" >"$OUT/http-js-shared.json"
+expect 0 "errorShared 共用一个 500" node "$HERE/build.mjs" "$OUT/http-js-shared.json" -o "$OUT/http-js-shared-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/http-js-shared-out.json');
+const errs=flow.nodes.filter(n=>n.data?.parameters?.options?.responseStatusCode===500);
+const ins=errs.length===1?flow.edges.filter(e=>e.target===errs[0].id).length:0;
+process.exit(errs.length===1 && ins===2?0:1)"; then
+  echo "ok   errorShared 仍是一个 500 应答"
+else
+  echo "FAIL errorShared 没有共用一个 500 应答"; failures=$((failures + 1))
+fi
+
+cat >"$OUT/http-group.json" <<'EOF'
+{"nodes":[
+  {"key":"g","group":"处理"},
+  {"key":"api","parent":"g","http":{"method":"GET","path":"/x","validate":["query.a"]}},
+  {"key":"work","parent":"g","bundle":"buildify/core","name":"JsFunctionNode","summary":"组装",
+   "parameters":{"code":"// 入参：msg.query.a；出参：{ a }\n\n// --- 1. 返回 ---\nreturn { a: msg.query.a };"}},
+  {"key":"reply","parent":"g","bundle":"buildify/core","name":"WebhookResponseNode","summary":"返回",
+   "parameters":{"responseType":"custom","outputType":"json","jsonValue":"={{msg}}"}}
+],"edges":[["api","work"],["work","reply"]]}
+EOF
+expect 0 "分组内就近 500" node "$HERE/build.mjs" "$OUT/http-group.json" -o "$OUT/http-group-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/http-group-out.json');
+const g=flow.nodes.find(n=>n.type==='group');
+const errs=flow.nodes.filter(n=>n.data?.parameters?.options?.responseStatusCode===500);
+process.exit(g && errs.length===2 && errs.every(n=>n.parentNode===g.id)?0:1)"; then
+  echo "ok   分组内的 500 应答留在组里"
+else
+  echo "FAIL 分组内的 500 应答没跟着来源"; failures=$((failures + 1))
+fi
+
+JS='// 入参：msg；出参：msg\n\n// --- 1. 返回 ---\nreturn msg;'
+cat >"$OUT/per-source.json" <<EOF
+{"nodes":[
+  {"key":"a","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤甲","parameters":{"code":"$JS"}},
+  {"key":"b","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤乙","parameters":{"code":"$JS"}},
+  {"key":"note","perSource":true,"bundle":"buildify/core","name":"JsFunctionNode","summary":"组装告警","parameters":{"code":"$JS"}},
+  {"key":"send","bundle":"buildify/dingtalk-bot","name":"SendMarkdownMsgNode","summary":"发送告警","parameters":{"title":"失败","text":"请处理"}},
+  {"key":"done","bundle":"buildify/core","name":"JsFunctionNode","summary":"收尾","parameters":{"code":"$JS"}}
+],"edges":[["a","note","Failure"],["b","note","Failure"],["note","send"],["send","done"],["a","done"]]}
+EOF
+expect 0 "perSource 复制独占下游" node "$HERE/build.mjs" "$OUT/per-source.json" -o "$OUT/per-source-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/per-source-out.json');
+const notes=flow.nodes.filter(n=>n.data?.summary==='组装告警');
+const sends=flow.nodes.filter(n=>n.data?.summary==='发送告警');
+const done=flow.nodes.find(n=>n.data?.summary==='收尾');
+const one=n=>flow.edges.filter(e=>e.target===n.id).length===1;
+const sendTargetsDone=sends.every(n=>flow.edges.some(e=>e.source===n.id&&e.target===done.id));
+process.exit(notes.length===2 && sends.length===2 && notes.every(one) && sendTargetsDone && flow.edges.filter(e=>e.target===done.id).length===3?0:1)"; then
+  echo "ok   perSource 复制告警链，共享下游不复制"
+else
+  echo "FAIL perSource 复制结果不对"; failures=$((failures + 1))
+fi
+node -e "
+const fs=require('node:fs');
+const spec=JSON.parse(fs.readFileSync('$OUT/per-source.json','utf8'));
+for (const node of spec.nodes) delete node.perSource;
+fs.writeFileSync('$OUT/per-source-plain.json', JSON.stringify(spec));
+"
+expect 0 "perSource 基线" node "$HERE/build.mjs" "$OUT/per-source-plain.json" -o "$OUT/per-source-plain-out.json" --dir "$FIX/catalog" --no-layout
+PLAIN_ID=$(node -e "const f=require('$OUT/per-source-plain-out.json');process.stdout.write(f.nodes.find(n=>n.data?.summary==='组装告警').id)")
+printf '%s\n' "{\"nodes\":[{\"id\":\"$PLAIN_ID\",\"perSource\":true}]}" >"$OUT/per-source-base.json"
+expect 0 "perSource 改已有" node "$HERE/build.mjs" "$OUT/per-source-base.json" --base "$OUT/per-source-plain-out.json" -o "$OUT/per-source-base-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/per-source-base-out.json');
+const notes=flow.nodes.filter(n=>n.data?.summary==='组装告警');
+const sends=flow.nodes.filter(n=>n.data?.summary==='发送告警');
+process.exit(notes.length===2 && sends.length===2?0:1)"; then
+  echo "ok   --base 上 perSource 拆开已有共用节点"
+else
+  echo "FAIL --base 上 perSource 没拆开"; failures=$((failures + 1))
+fi
+
+cat >"$OUT/near.json" <<EOF
+{"nodes":[
+  {"key":"api","http":{"method":"GET","path":"/p","validate":["query.a"]}},
+  {"key":"s1","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤一","parameters":{"code":"$JS"}},
+  {"key":"s2","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤二","parameters":{"code":"$JS"}},
+  {"key":"s3","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤三","parameters":{"code":"$JS"}},
+  {"key":"s4","bundle":"buildify/core","name":"JsFunctionNode","summary":"步骤四","parameters":{"code":"$JS"}},
+  {"key":"reply","bundle":"buildify/core","name":"WebhookResponseNode","summary":"返回结果","parameters":{"responseType":"custom","outputType":"json","jsonValue":"={{msg}}"}}
+],"edges":[["api","s1"],["s1","s2"],["s2","s3"],["s3","s4"],["s4","reply"]]}
+EOF
+expect 0 "五步接口就近 500 排版" node "$HERE/build.mjs" "$OUT/near.json" -o "$OUT/near-out.json" --dir "$FIX/catalog"
+cat >"$OUT/alarm-layout.json" <<EOF
+{"nodes":[
+  {"key":"cron","bundle":"buildify/core","name":"SchedulerNode","summary":"每天8点","parameters":{"triggerType":"daily","triggerHours":8}},
+  {"key":"a","bundle":"buildify/core","name":"JsFunctionNode","summary":"拉取","parameters":{"code":"$JS"}},
+  {"key":"b","bundle":"buildify/core","name":"JsFunctionNode","summary":"转换","parameters":{"code":"$JS"}},
+  {"key":"c","bundle":"buildify/core","name":"JsFunctionNode","summary":"写入","parameters":{"code":"$JS"}},
+  {"key":"note","perSource":true,"bundle":"buildify/core","name":"JsFunctionNode","summary":"组装告警","parameters":{"code":"$JS"}},
+  {"key":"send","bundle":"buildify/dingtalk-bot","name":"SendMarkdownMsgNode","summary":"失败告警","parameters":{"title":"失败","text":"请处理"}}
+],"edges":[["cron","a"],["a","b"],["b","c"],["a","note","Failure"],["b","note","Failure"],["c","note","Failure"],["note","send"]]}
+EOF
+expect 0 "定时告警就近排版" node "$HERE/build.mjs" "$OUT/alarm-layout.json" -o "$OUT/alarm-layout-out.json" --dir "$FIX/catalog"
+if node - "$OUT/near-out.json" "$OUT/alarm-layout-out.json" <<'EOF'
+const fs = require('node:fs')
+const fail = message => { console.error(message); process.exit(1) }
+function near(file, summary) {
+  const flow = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const byId = new Map(flow.nodes.map(node => [node.id, node]))
+  const nodes = flow.nodes.filter(node => node.data?.summary === summary)
+  if (nodes.length < 2) fail(`${summary} 应至少两份，现在 ${nodes.length}`)
+  const ys = []
+  for (const node of nodes) {
+    const incoming = flow.edges.filter(edge => edge.target === node.id)
+    if (incoming.length !== 1) fail(`${summary} ${node.id} 入边不是 1 条`)
+    const source = byId.get(incoming[0].source)
+    const dy = node.position.y - source.position.y
+    if (!(dy > 50 && dy < 400)) fail(`${summary} 离来源 ${dy}，不是一层`)
+    ys.push(node.position.y)
+  }
+  if (new Set(ys).size < 2) fail(`${summary} 被排到了同一层尽头`)
+}
+near(process.argv[2], '处理失败')
+near(process.argv[3], '组装告警')
+EOF
+then
+  echo "ok   失败节点和来源只差一层"
+else
+  echo "FAIL 失败节点没有就近排"; failures=$((failures + 1))
+fi
+
 expect 0 "draft 看没有默认值的节点" node "$HERE/draft.mjs" "$OUT/http-js-out.json" --dir "$FIX/catalog"
 if grep -q "不在缓存里" "$OUT/last.log"; then
   echo "FAIL JS 节点没有默认值不应算成缺缓存"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))

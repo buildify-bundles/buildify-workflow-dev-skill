@@ -70,7 +70,7 @@ spec 规则：
 }
 ```
 
-- 宏展开成触发器（单方法、`responseMode=WebhookNode`、CORS 关闭）+ 校验 + `Invalid` 出口的 400 应答 + 统一的 500 应答；`["api", "find"]` 自动接在校验通过之后，校验和 `find` 的 `Failure` 自动接到 500。规则见 [http.md](http.md)。
+- 宏展开成触发器（单方法、`responseMode=WebhookNode`、CORS 关闭）+ 校验 + `Invalid` 出口的 400 应答 + 每个还空着 Failure 的节点就近一份 500 应答；`["api", "find"]` 自动接在校验通过之后。要整条接口共用一个 500 应答写 `"errorShared": true`。规则见 [http.md](http.md)。
 - 中间只放真正干活的节点（查库、调接口）。返回值只是拼几个字段时直接写在应答的 `jsonValue` 里（如 `{ "code": 200, "data": { "id": "={{msg.pathParams.id}}" } }`），不要另加一个只拼字段的 JS 节点。
 - 宏用到的触发器、校验、应答节点 build 会自己补拉目录，`catalog.mjs fetch` 只列宏以外的节点（这里是 `ExecuteSqlNode`）；要改应答参数时再把 `WebhookResponseNode` 一起拉上。
 - 同一资源还要 POST（如创建订单）时再写一个宏，另起一段或另建一条流程，见第 5 节，不要按 `msg.method` 分流。
@@ -98,7 +98,7 @@ spec 规则：
 ```
 
 - IfNode 的出口是 `True` / `False` / `Failure`（label「是」/「否」/「失败」），`BooleanExpressionInput` 直接写 SpEL，不要 `{{ }}` 和 `=` 前缀。
-- 两条支路都要应答时各放一个 `WebhookResponseNode`（两个 key），不要把两边绕到同一个节点上交叉。支路沿流向正前方能干净接到同一个节点时才共用，一条边里同时放多个出口。
+- 两条支路都要应答时各放一个 `WebhookResponseNode`（两个 key），不要把两边绕到同一个节点上交叉。支路沿流向正前方能干净接到同一个节点时才共用，一条边里同时放多个出口。失败出口不要为了少画一个节点汇到同一处。
 - 想让某个出口的分支在左（`TB`）或上（`LR`），就把它的边写在前面。
 
 ## 4. 改已有流程
@@ -201,7 +201,7 @@ node $S/ship.mjs flow.json -p "$PROJ" -w "$WF"   # check + validate + save-draft
         { "sql": "UPDATE stock SET qty = qty - #{msg.body.qty}\nWHERE sku_id = #{msg.body.skuId} AND qty >= #{msg.body.qty}\n  AND NOT EXISTS (SELECT 1 FROM orders WHERE order_no = #{msg.body.orderNo})" },
         { "sql": "INSERT INTO orders (order_no, sku_id, qty, status)\nSELECT #{msg.body.orderNo}, #{msg.body.skuId}, #{msg.body.qty}, 'created' FROM DUAL\nWHERE ROW_COUNT() > 0" }
       ] } },
-    { "key": "txFail", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "下单失败",
+    { "key": "txFail", "perSource": true, "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "下单失败",
       "parameters": { "responseType": "custom", "outputType": "json",
         "jsonValue": { "code": 500, "msg": "下单失败，请稍后重试" },
         "options": { "responseStatusCode": 500 } } },
@@ -230,6 +230,6 @@ node $S/ship.mjs flow.json -p "$PROJ" -w "$WF"   # check + validate + save-draft
 - **两步在同一个事务里，任何一步 SQL 报错都整体回滚**（如 `order_no` 唯一索引冲突）。库存不够或订单号已存在时，第一步影响 0 行不算错误，第二步靠 `ROW_COUNT() > 0` 跟着不插入，数据不变。
 - **幂等**：同一订单号重复请求时第一步不再扣库存，回查能查到已有订单，直接返回 200。`orders.order_no` 要有唯一索引兜住并发重复，冲突时走 `Failure`，客户端重试会拿到已有订单。
 - 事务后的结果以回查为准，不要依赖事务节点的输出判断建单成没成。
-- 手写触发器时 Failure 要自己接：这里校验、事务、回查、判断的 `Failure` 都汇到同一个 500 应答，否则调用方会挂到超时（build 会报 WARNING）。用 http 宏时这一步自动完成。
+- 手写触发器时 Failure 要自己接：这里校验、事务、回查、判断的 `Failure` 都指向同一个 500 应答，并给它写 `"perSource": true`，build 按来源各复制一份，线不会拉到主链尽头。用 http 宏时这一步自动完成。
 - 扣库存、建单之外还要调支付等外部系统时，外部调用放在事务之后，按 [data-consistency.md](data-consistency.md)「跨系统」先记状态再调用。
 - 汇报「数据一致性」一行：事务范围是扣库存和建单，幂等键 `order_no`，失败返回 500 且不改数据。

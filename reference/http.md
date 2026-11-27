@@ -4,7 +4,7 @@
 
 ## 用 http 宏写入口
 
-spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答 + 统一的 500 应答」，下面的默认规则由脚本保证，不用自己逐个字段写：
+spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答 + 每个节点就近的 500 应答」，下面的默认规则由脚本保证，不用自己逐个字段写：
 
 ```json
 { "key": "api", "http": { "method": "GET", "path": "/orders/:id",
@@ -13,7 +13,7 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 
 之后的边从 `api` 出发就接在校验通过之后（`["api", "work"]`）。只有宏表达不了的入口（渠道回调触发器、一个触发器多个方法）才手写触发器节点。
 
-**每条路都要走到应答。** 响应模式是「Webhook 节点响应」时，引擎挂起连接等下游写回；哪条路走不到 `WebhookResponseNode`，调用方就挂到触发器 `timeout`（默认 5000 毫秒）再收到 504。宏默认把这条接口上没接的 `Failure`（校验规则写错、查库失败、JS 抛错等）都接到一个 500 应答，正文是 `{ "code": 500, "message": "服务异常，请稍后重试" }`，要改写 `"onError": { …正文 }`；某个 Failure 要单独处理（如返回 409）就自己写那条边，宏不会覆盖。If / Switch 的分支等其他出口要自己接到对应应答，没接 build 会报 WARNING。不要把 `msg.error.message` 原样返回给调用方。
+**每条路都要走到应答。** 响应模式是「Webhook 节点响应」时，引擎挂起连接等下游写回；哪条路走不到 `WebhookResponseNode`，调用方就挂到触发器 `timeout`（默认 5000 毫秒）再收到 504。宏默认给这条接口上每个没接的 `Failure`（校验规则写错、查库失败、JS 抛错等）就近接一份 500 应答，正文都是 `{ "code": 500, "message": "服务异常，请稍后重试" }`，要改写 `"onError": { …正文 }`；想整条接口共用一个 500 应答写 `"errorShared": true`。某个 Failure 要单独处理（如返回 409）就自己写那条边，宏不会覆盖。If / Switch 的分支等其他出口要自己接到对应应答，没接 build 会报 WARNING。不要把 `msg.error.message` 原样返回给调用方。
 
 ## 默认规则
 
@@ -42,7 +42,7 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 **默认校验入参，不合法不往下走。** 读库、调外部接口、改数据之前先校验，只校验下游真正用到的字段：
 
 - 字段路径不加 `msg.`：路径参数 `pathParams.id`、查询 `query.page`、请求体 `body.userId`。同一字段按「必填 → 类型 → 格式 / 范围」写多条，如 id 用 `pattern` 限成数字或 UUID、分页大小 `max` 封顶、状态用 `oneOf` 限定取值。可选字段加 `{ "skipIfMissing": true }`，必填不要加。
-- 400 应答正文带 `msg.output.errors`（每项有 `field`、`check`、`code`、`message`）。校验节点的 `Failure` 是规则本身写错（如正则不合法），宏把它接到 500 应答，不要当成 400。
+- 400 应答正文带 `msg.output.errors`（每项有 `field`、`check`、`code`、`message`）。校验节点的 `Failure` 是规则本身写错（如正则不合法），宏把它就近接到一份 500 应答，不要当成 400。
 - 下游照旧从 `msg.pathParams` / `msg.query` / `msg.body` 取入参，校验结果在 `msg.output`。
 - 不要用 `JsFunctionNode` 手写一套 if 代替校验；它表达不了的跨字段规则（如结束时间晚于开始时间）才在后面补 JS 或 If。
 - 只有用户明确说不需要，或接口确实没有入参（如「返回当前时间」）时写 `"validate": []`。汇报里列出校验了哪些字段、什么规则。

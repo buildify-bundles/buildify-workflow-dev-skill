@@ -14,6 +14,7 @@
  *         "parameters": { "triggerType": "daily", "triggerHours": 8 } },
  *       { "key": "send", "bundle": "buildify/dingtalk-bot", "name": "SendMarkdownMsgNode", "summary": "发送日报",
  *         "credentials": { "credentialsId": { "type": "DingTalkBotCredentials", "name": "test-prod" } } },
+ *       { "key": "alarm", "perSource": true, ... },            // 2 条以上入边时，除第一条外各克隆一份，并复制只有它能走到的下游
  *       { "key": "g1", "group": "查询" },                       // 分组框；组内节点写 "parent": "g1"
  *       { "key": "doc", "comment": "**接口说明**：…", "width": 480 }  // 批注，只在用户要求时加
  *     ],
@@ -26,14 +27,15 @@
  *     "remove": ["n-旧节点", "n-a_n-b"]                        // 只在 --base 时用：删节点（连同它的边）或删边
  *   }
  *
- * HTTP 接口用 http 宏（推荐），一条展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答」：
+ * HTTP 接口用 http 宏（推荐），一条展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答 + 每个 Failure 就近的 500 应答」：
  *   { "key": "api", "http": { "method": "GET", "path": "/orders/:id",
  *       "validate": ["pathParams.id",                          // 只写字段 = 必填
  *                    ["pathParams.id", "pattern", "^\\d+$"],    // [字段, 校验, 值]；校验: required notBlank type min max minLength maxLength pattern oneOf
  *                    ["query.size", "max", 100, { "skipIfMissing": true }]],
  *       "auth": "none",                                       // 可选 httpBasic / apiKey / jwtAuth，凭证写在节点 credentials
  *       "cors": { "allowedOrigins": "https://a.com" },        // 可选；不写 = 关闭跨域
- *       "onError": false,                                     // 可选；默认把这条接口上空着的 Failure 都接到一个 500 应答，可写正文对象，false 关掉
+ *       "onError": false,                                     // 可选；默认每个还空着 Failure 的节点就近接一份相同的 500 应答，可写正文对象，false 关掉
+ *       "errorShared": true,                                  // 可选；整条接口共用一个 500 应答（线会拉到主链尽头）
  *       "parameters": { "timeout": 30000 } } }                // 可选，触发器的其他参数
  *   method 只写一个（GET 和 POST 各一个宏）；默认 responseMode=WebhookNode、CORS 关闭。确实没有入参写 "validate": []。
  *   边从宏 key 出发（默认出口）时自动接在校验通过之后；宏生成的节点 key 是 <key>.validate、<key>.invalid、<key>.error。
@@ -48,6 +50,7 @@
  *
  * --base 在已有画布上改：
  *   - 只改参数 / summary / credentials：`{ "id": "n-旧id", "parameters": {…} }`（不写 name，或 name+bundle 与画布相同）→ 旧 id 不变，parameters 按键合并。
+ *   - `{ "id": "n-旧id", "perSource": true }`：这颗节点有多条入边时，除第一条外各克隆一份（含独占下游）。不自动拆开，要用户要求才写。
  *   - 类型不变却 remove 后再用新 key 建同类型节点：ERROR，不写文件。把旧 id 写到节点上原地改。
  *     删掉一颗又在同一次 spec 里新建另一颗同类型，同样 ERROR，分成两次。
  *   - 切换节点类型：`{ "id": "n-旧id", "bundle": "…", "name": "新类型", "parameters": {…} }`（name 或包名与画布不同）→
@@ -290,7 +293,7 @@ function expandMacros(spec, report) {
         parent: item.parent,
       })
       types.add(`${splitBundle(bundle).bundleName}\0WebhookResponseNode`)
-      errorTargets.push({ trigger: item.key, target: errorKey })
+      errorTargets.push({ trigger: item.key, target: errorKey, shared: http.errorShared === true })
     }
     const rules = (http.validate ?? []).map(rule => validateRule(rule, where, report)).filter(Boolean)
     if (!rules.length) {
@@ -430,22 +433,176 @@ function addRelation(flow, edgeById, source, target, relation) {
   edgeById.set(id, created)
 }
 
-/** http 宏写了 onError：把这条接口上还空着的 Failure 都接到统一的 500 应答。返回没接上任何边、要删掉的应答节点 id。 */
-function wireErrorTargets(macro, keyToId, flow, byId, edgeById, lookup) {
+function cloneFlowNode(node, id) {
+  const copy = clone(node)
+  copy.id = id
+  copy.position = { x: 0, y: 0 }
+  delete copy.selected
+  delete copy.dragging
+  delete copy.computedPosition
+  return copy
+}
+
+/** 失败节点跟它的来源走：来源在分组里就留在组内，来源在顶层就不要跟着宏的分组。 */
+function followSource(node, source) {
+  if (source?.parentNode) {
+    node.parentNode = source.parentNode
+    if (!DECORATION_TYPES.has(node.type)) node.extent = 'parent'
+  } else {
+    delete node.parentNode
+    delete node.extent
+  }
+}
+
+function failureRelation(node, lookup) {
+  const { schema, custom } = relationSchema(node, lookup)
+  return [...(schema ?? []), ...custom].find(item => item.name === 'Failure') ?? null
+}
+
+/**
+ * http 宏的 onError：每个还空着 Failure 的节点就近接一份 500 应答。
+ * 第一份用宏生成的 `{key}.error`，其余克隆（key 记成 api.error2、api.error3…）。
+ * errorShared 时全部接到同一份。返回没接上任何边、要删掉的应答节点 id。
+ */
+function wireErrorTargets(macro, keyToId, flow, byId, edgeById, lookup, newId, rows, order) {
   const unused = []
-  for (const { trigger, target } of macro.errorTargets) {
+  for (const { trigger, target, shared } of macro.errorTargets) {
     const triggerNode = byId.get(keyToId.get(trigger))
     const errorNode = byId.get(keyToId.get(target))
     if (!triggerNode || !errorNode) continue
+    let index = 0
     for (const { node, exit } of unansweredExits(triggerNode, flow, byId, lookup)) {
       if (exit !== 'Failure' || node === triggerNode || node === errorNode) continue
-      const { schema, custom } = relationSchema(node, lookup)
-      const relation = [...(schema ?? []), ...custom].find(item => item.name === 'Failure')
-      if (relation) addRelation(flow, edgeById, node, errorNode, relation)
+      const relation = failureRelation(node, lookup)
+      if (!relation) continue
+      let sink = errorNode
+      if (!shared && index > 0) {
+        sink = cloneFlowNode(errorNode, newId())
+        followSource(sink, node)
+        flow.nodes.push(sink)
+        byId.set(sink.id, sink)
+        rows.push([`${target}${index + 1}`, sink.id, sink.data?.name ?? sink.type, sink.data?.summary ?? ''])
+        order.push(sink.id)
+      } else if (!shared) followSource(errorNode, node)
+      addRelation(flow, edgeById, node, sink, relation)
+      index += 1
     }
     if (!flow.edges.some(edge => edge.target === errorNode.id)) unused.push(errorNode.id)
   }
   return unused
+}
+
+/** 从 root 往下走，入边全部来自这条链的节点。外面还有别的入边的停住，不复制。 */
+function exclusiveDownstream(rootId, edges) {
+  const exclusive = new Set([rootId])
+  const order = []
+  const seen = new Set([rootId])
+  const reachable = []
+  const queue = [rootId]
+  while (queue.length) {
+    const id = queue.shift()
+    for (const edge of edges) {
+      if (edge.source !== id || seen.has(edge.target)) continue
+      seen.add(edge.target)
+      reachable.push(edge.target)
+      queue.push(edge.target)
+    }
+  }
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const id of reachable) {
+      if (exclusive.has(id)) continue
+      const incoming = edges.filter(edge => edge.target === id)
+      if (incoming.length && incoming.every(edge => exclusive.has(edge.source))) {
+        exclusive.add(id)
+        order.push(id)
+        grew = true
+      }
+    }
+  }
+  return order
+}
+
+function retargetEdge(flow, edgeById, edge, targetId) {
+  edgeById.delete(edge.id)
+  edge.target = targetId
+  edge.id = `${edge.source}_${edge.target}`
+  const clash = edgeById.get(edge.id)
+  if (clash && clash !== edge) {
+    for (const rel of edge.data?.relations ?? []) {
+      if (!clash.data.relations.some(item => item.name === rel.name)) clash.data.relations.push(clone(rel))
+    }
+    flow.edges = flow.edges.filter(item => item !== edge)
+    return
+  }
+  edgeById.set(edge.id, edge)
+}
+
+function addClonedEdge(flow, edgeById, sourceId, targetId, data) {
+  const id = `${sourceId}_${targetId}`
+  const relations = clone(data?.relations ?? []) ?? []
+  const kept = edgeById.get(id)
+  if (kept) {
+    for (const rel of relations) {
+      if (!kept.data.relations.some(item => item.name === rel.name)) kept.data.relations.push(rel)
+    }
+    return
+  }
+  const created = {
+    id, type: 'default', source: sourceId, target: targetId,
+    data: { ...(data ?? {}), relations }, label: '', zIndex: data?.zIndex ?? 2000,
+  }
+  flow.edges.push(created)
+  edgeById.set(id, created)
+}
+
+/**
+ * perSource：除第一条入边外，每条入边各克隆一份这颗节点，并复制只有这条链能走到的下游。
+ * 外面还有别的入边的下游不复制，克隆连到原来的节点。克隆的分组跟着这条入边的来源。
+ */
+function expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order) {
+  const keyOf = new Map()
+  for (const [key, id] of rows) if (!keyOf.has(id)) keyOf.set(id, key)
+  const jobs = []
+  for (const item of spec.nodes ?? []) {
+    if (!isObject(item) || item.perSource !== true) continue
+    const ref = item.key ?? item.id
+    const id = (ref && keyToId.get(ref)) || (item.id && byId.has(item.id) ? item.id : null)
+    if (!id || !byId.has(id)) continue
+    jobs.push({ id, key: item.key || item.id || id })
+  }
+  for (const job of jobs) {
+    const root = byId.get(job.id)
+    if (!root || root.type === 'group' || DECORATION_TYPES.has(root.type)) continue
+    const incoming = flow.edges.filter(edge => edge.target === root.id)
+    if (incoming.length < 2) continue
+    const downstream = exclusiveDownstream(root.id, flow.edges)
+    const chain = [root.id, ...downstream]
+    const chainSet = new Set(chain)
+    const internal = flow.edges.filter(edge => chainSet.has(edge.source))
+    incoming.slice(1).forEach((edge, index) => {
+      const n = index + 2
+      const source = byId.get(edge.source)
+      const mapping = new Map()
+      for (const oldId of chain) {
+        const copy = cloneFlowNode(byId.get(oldId), newId())
+        followSource(copy, source)
+        mapping.set(oldId, copy.id)
+        flow.nodes.push(copy)
+        byId.set(copy.id, copy)
+        const named = byId.get(oldId)
+        const baseKey = oldId === root.id ? job.key : (keyOf.get(oldId) ?? named?.data?.summary ?? `${job.key}.n`)
+        rows.push([`${baseKey}.${n}`, copy.id, copy.data?.name ?? copy.type, copy.data?.summary ?? ''])
+        order.push(copy.id)
+      }
+      retargetEdge(flow, edgeById, edge, mapping.get(root.id))
+      for (const old of internal) {
+        const targetId = chainSet.has(old.target) ? mapping.get(old.target) : old.target
+        addClonedEdge(flow, edgeById, mapping.get(old.source), targetId, old.data)
+      }
+    })
+  }
 }
 
 function lintUnanswered(flow, byId, lookup, report) {
@@ -1008,12 +1165,14 @@ async function main() {
   }
 
   if (!report.items.some(item => item.level === 'ERROR')) {
-    const unused = new Set(wireErrorTargets(macro, keyToId, flow, byId, edgeById, lookup))
+    const unused = new Set(wireErrorTargets(macro, keyToId, flow, byId, edgeById, lookup, newId, rows, order))
     if (unused.size) {
       flow.nodes = flow.nodes.filter(node => !unused.has(node.id))
+      for (const id of unused) byId.delete(id)
       for (let i = rows.length - 1; i >= 0; i--) if (unused.has(rows[i][1])) rows.splice(i, 1)
       for (let i = order.length - 1; i >= 0; i--) if (unused.has(order[i])) order.splice(i, 1)
     }
+    expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order)
     lintUnanswered(flow, byId, lookup, report)
   }
   lintWrites(flow, report)
