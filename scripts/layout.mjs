@@ -1416,6 +1416,7 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
 
 /**
  * 出口 2 个以上、且没有失败出口的节点，居中到下一层子节点的中间。
+ * 它上面只有一个出口、直接连过来的主流程节点跟着对齐，连线保持竖直。
  * 挪过去会压住其他卡片时保持在主列。
  */
 function centerBranchParents(path, forward, byId, horizontal, obstacles) {
@@ -1424,30 +1425,38 @@ function centerBranchParents(path, forward, byId, horizontal, obstacles) {
     if (!outs.has(edge.source)) outs.set(edge.source, [])
     outs.get(edge.source).push(edge)
   }
-  for (const node of path) {
+  const crossCenter = node => {
+    const size = getNodeSize(node)
+    return horizontal ? node.position.y + size.h / 2 : node.position.x + size.w / 2
+  }
+  const tryCenter = (node, center, ignore) => {
+    const size = getNodeSize(node)
+    const cross = center - (horizontal ? size.h : size.w) / 2
+    const position = horizontal ? { ...node.position, y: cross } : { ...node.position, x: cross }
+    const box = boundsOf([{ ...node, position }])
+    const hit = obstacles.some(other => other.id !== node.id && !ignore.has(other.id)
+      && boxesOverlap(box, boundsOf([other])))
+    if (hit) return false
+    node.position = position
+    return true
+  }
+  path.forEach((node, index) => {
     const edges = outs.get(node.id) ?? []
-    if (edges.length < 2) continue
-    if (edges.some(edge => (edge.relations ?? []).includes('Failure'))) continue
+    if (edges.length < 2) return
+    if (edges.some(edge => (edge.relations ?? []).includes('Failure'))) return
     const children = edges.map(edge => byId.get(edge.target)).filter(Boolean)
-    if (children.length < 2) continue
-    const crossCenter = child => {
-      const size = getNodeSize(child)
-      return horizontal ? child.position.y + size.h / 2 : child.position.x + size.w / 2
-    }
+    if (children.length < 2) return
     const centers = children.map(crossCenter)
     const mid = (Math.min(...centers) + Math.max(...centers)) / 2
-    const size = getNodeSize(node)
-    const cross = mid - (horizontal ? size.h : size.w) / 2
-    const moved = {
-      ...node,
-      position: horizontal ? { ...node.position, y: cross } : { ...node.position, x: cross },
+    if (!tryCenter(node, mid, new Set(children.map(child => child.id)))) return
+    for (let cursor = index - 1; cursor >= 0; cursor--) {
+      const above = path[cursor]
+      const below = path[cursor + 1]
+      const aboveOuts = outs.get(above.id) ?? []
+      if (aboveOuts.length !== 1 || aboveOuts[0].target !== below.id) break
+      if (!tryCenter(above, mid, new Set([below.id]))) break
     }
-    const box = boundsOf([moved])
-    const childIds = new Set(children.map(child => child.id))
-    const hit = obstacles.some(other => other.id !== node.id && !childIds.has(other.id)
-      && boxesOverlap(box, boundsOf([other])))
-    if (!hit) node.position = moved.position
-  }
+  })
 }
 
 /**

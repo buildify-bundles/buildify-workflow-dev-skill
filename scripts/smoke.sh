@@ -427,15 +427,17 @@ const columnX = (flow, ids) => {
   return nodes
 }
 const rejoin = read(process.argv[2])
-const main = columnX(rejoin, ['a', 'm1', 'm2', 'c'])
+const main = columnX(rejoin, ['m1', 'm2', 'c'])
+const top = at(rejoin, 'a')
 const fork = at(rejoin, 'b')
-if (fork.position.y - main[0].position.y !== 132) fail('单出口层距不是 74')
-if (main[1].position.y - fork.position.y !== 162) fail('两个出口层距不是 104')
+if (fork.position.y - top.position.y !== 132) fail('单出口层距不是 74')
+if (main[0].position.y - fork.position.y !== 162) fail('两个出口层距不是 104')
 const tall = at(rejoin, 'tall')
-const mid = (main[1].position.x + tall.position.x) / 2 + 95
+const mid = (main[0].position.x + tall.position.x) / 2 + 95
 if (Math.abs(fork.position.x + 95 - mid) > 0.5) fail('没有失败出口的分叉没有居中')
-if (tall.position.y !== main[1].position.y) fail('否支路没有落到下一层')
-if (tall.position.x <= main[1].position.x + 190) fail('否支路没有放到右侧')
+if (top.position.x !== fork.position.x) fail('分叉上面的单出口节点没有跟着对齐')
+if (tall.position.y !== main[0].position.y) fail('否支路没有落到下一层')
+if (tall.position.x <= main[0].position.x + 190) fail('否支路没有放到右侧')
 if (at(rejoin, 'c').position.y < tall.position.y + 400 + 74) fail('汇回点没有留在否支路下面')
 const lanes = read(process.argv[3])
 const laneMain = columnX(lanes, ['a', 'b', 'c'])
@@ -514,22 +516,23 @@ const fail = message => { console.error(message); process.exit(1) }
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const at = (flow, id) => flow.nodes.find(node => node.id === id)
 const center = read(process.argv[2])
-const column = ['a', 'y', 'r'].map(id => at(center, id))
+const column = ['y', 'r'].map(id => at(center, id))
 if (!column.every(node => node.position.x === column[0].position.x)) fail('是支路没有留在主列')
 const yes = at(center, 'y')
 const no = at(center, 'n')
 const fork = at(center, 'j')
 const mid = (yes.position.x + no.position.x) / 2
 if (Math.abs(fork.position.x - mid) > 0.5) fail(`竖排分叉 x=${fork.position.x}，应居中到 ${mid}`)
+if (at(center, 'a').position.x !== fork.position.x) fail('分叉上面的单出口节点没有和它竖直对齐')
 const kept = read(process.argv[3])
 if (at(kept, 'j').position.x !== at(kept, 'a').position.x) fail('含失败出口的分叉被挪离主列')
 const horizontal = read(process.argv[4])
-const row = ['a', 'y'].map(id => at(horizontal, id))
-if (row[0].position.y !== row[1].position.y) fail('横排主流程不在同一行')
+const yes2 = at(horizontal, 'y')
 const side = at(horizontal, 'n')
 const parent = at(horizontal, 'j')
-const yMid = (row[1].position.y + side.position.y) / 2
+const yMid = (yes2.position.y + side.position.y) / 2
 if (Math.abs(parent.position.y - yMid) > 0.5) fail(`横排分叉 y=${parent.position.y}，应居中到 ${yMid}`)
+if (at(horizontal, 'a').position.y !== parent.position.y) fail('横排分叉前面的单出口节点没有和它对齐')
 EOF
 then
   echo "ok   没有失败出口的分叉居中，含失败出口的留在主列"
