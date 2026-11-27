@@ -540,6 +540,35 @@ else
   echo "FAIL 分叉居中不对"; failures=$((failures + 1))
 fi
 
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["recv","download","tip","other","e1","e2","dlFail","asr","asrFail","reply"].map(node),
+  edges: [edge("recv","download","语音"), edge("recv","tip","消息被拦截"), edge("recv","other","其他消息"),
+    edge("tip","e1","Success"), edge("tip","e2","Success"),
+    edge("download","asr","Success"), edge("download","dlFail","Failure"),
+    edge("asr","reply","Success"), edge("asr","asrFail","Failure")],
+}))
+' "$OUT/switch.json"
+expect 0 "多路分支加失败" node "$HERE/layout.mjs" "$OUT/switch.json" -o "$OUT/switch-out.json"
+if node - "$OUT/switch-out.json" <<'EOF'
+const flow = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
+const fail = message => { console.error(message); process.exit(1) }
+const at = id => flow.nodes.find(node => node.id === id).position
+const lane = at('download').x + 190 + 48
+if (at('dlFail').x !== lane || at('dlFail').y !== at('asr').y) fail(`下载失败在 ${at('dlFail').x},${at('dlFail').y}，应紧挨下载的下一层`)
+if (at('asrFail').x !== lane) fail('识别失败没有在第一条道')
+const tipLeft = Math.min(at('tip').x, at('e1').x, at('e2').x)
+if (tipLeft < at('dlFail').x + 190 + 48) fail('拦截分支没有让出失败的那条道')
+if (!(at('other').x > at('tip').x)) fail('分支没有按出口顺序从左到右')
+EOF
+then
+  echo "ok   失败处理先占近道，其他分支按出口顺序往外排"
+else
+  echo "FAIL 多路分支挤走了失败节点"; failures=$((failures + 1))
+fi
+
 expect 0 "draft 看没有默认值的节点" node "$HERE/draft.mjs" "$OUT/http-js-out.json" --dir "$FIX/catalog"
 if grep -q "不在缓存里" "$OUT/last.log"; then
   echo "FAIL JS 节点没有默认值不应算成缺缓存"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))

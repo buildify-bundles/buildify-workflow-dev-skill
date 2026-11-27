@@ -1354,8 +1354,14 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
   const { maxWidth, maxHeight } = typicalNodeSize(units)
   const laneGap = crossAxisSeparation(direction, 0, maxWidth, maxHeight)
   const mainCrossEnd = Math.max(...path.map(node => (horizontal ? node.position.y : node.position.x) + crossSize(node)))
+  // 失败处理先占靠近主列的道，其他支路再往外排，失败节点不会被挤到远处、连线也不交叉
+  const failureFirst = block => ((block.attach?.relations ?? []).includes('Failure') ? 0 : 1)
   const blocks = sideBlocks(units, forward, path)
+    .map((block, index) => ({ block, index }))
+    .sort((a, b) => failureFirst(a.block) - failureFirst(b.block) || a.index - b.index)
+    .map(item => item.block)
   const placed = []
+  const branchEnd = new Map()
   const shiftAfter = (index, delta) => {
     if (delta <= 0) return
     for (let cursor = index; cursor < path.length; cursor++) setFlow(path[cursor], flowOf(path[cursor]) + delta)
@@ -1378,6 +1384,13 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
       (horizontal ? entryFlow : entryCross) - entry.position.x,
       (horizontal ? entryCross : entryFlow) - entry.position.y,
     )
+    const siblingEnd = branchEnd.get(anchorIndex)
+    if (siblingEnd != null) {
+      const box = boundsOf(block.nodes)
+      const start = horizontal ? box.minY : box.minX
+      const need = siblingEnd + laneGap - start
+      if (need > 0) shiftNodes(block.nodes, horizontal ? 0 : need, horizontal ? need : 0)
+    }
 
     const obstacles = [
       ...path.map(node => boundsOf([node])),
@@ -1409,6 +1422,11 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
       shiftAfter(index, blockEnd + gap - flowOf(target))
     }
     placed.push({ nodes: block.nodes, anchorIndex })
+    if (failureFirst(block)) {
+      const box = boundsOf(block.nodes)
+      const end = horizontal ? box.minY + box.height : box.minX + box.width
+      branchEnd.set(anchorIndex, Math.max(branchEnd.get(anchorIndex) ?? -Infinity, end))
+    }
   }
   centerBranchParents(path, forward, byId, horizontal, units)
   return true
