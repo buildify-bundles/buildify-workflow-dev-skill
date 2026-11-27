@@ -336,29 +336,146 @@ expect 0 "定时告警就近排版" node "$HERE/build.mjs" "$OUT/alarm-layout.js
 if node - "$OUT/near-out.json" "$OUT/alarm-layout-out.json" <<'EOF'
 const fs = require('node:fs')
 const fail = message => { console.error(message); process.exit(1) }
-function near(file, summary) {
-  const flow = JSON.parse(fs.readFileSync(file, 'utf8'))
-  const byId = new Map(flow.nodes.map(node => [node.id, node]))
-  const nodes = flow.nodes.filter(node => node.data?.summary === summary)
-  if (nodes.length < 2) fail(`${summary} 应至少两份，现在 ${nodes.length}`)
-  const ys = []
-  for (const node of nodes) {
-    const incoming = flow.edges.filter(edge => edge.target === node.id)
-    if (incoming.length !== 1) fail(`${summary} ${node.id} 入边不是 1 条`)
-    const source = byId.get(incoming[0].source)
-    const dy = node.position.y - source.position.y
-    if (!(dy > 50 && dy < 400)) fail(`${summary} 离来源 ${dy}，不是一层`)
-    ys.push(node.position.y)
-  }
-  if (new Set(ys).size < 2) fail(`${summary} 被排到了同一层尽头`)
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const same = values => values.every(value => value === values[0])
+
+const http = read(process.argv[2])
+const byId = new Map(http.nodes.map(node => [node.id, node]))
+const summary = node => node?.data?.summary || ''
+const mainNames = ['接收请求', '校验参数', '步骤一', '步骤二', '步骤三', '步骤四', '返回结果']
+const main = mainNames.map(name => http.nodes.find(node => summary(node) === name))
+if (main.some(node => !node)) fail('五步接口缺主流程节点')
+if (!same(main.map(node => node.position.x))) fail('五步接口主流程不在同一列')
+const step = { '接收请求': 132, '校验参数': 178, '步骤一': 162, '步骤二': 162, '步骤三': 162, '步骤四': 162 }
+for (let index = 1; index < main.length; index++) {
+  const dy = main[index].position.y - main[index - 1].position.y
+  const want = step[summary(main[index - 1])]
+  if (dy !== want) fail(`${summary(main[index - 1])} 到下一张层距 ${dy}，应是 ${want}`)
 }
-near(process.argv[2], '处理失败')
-near(process.argv[3], '组装告警')
+for (const node of http.nodes.filter(item => summary(item) === '处理失败')) {
+  const source = byId.get(http.edges.find(edge => edge.target === node.id).source)
+  const sourceIndex = main.findIndex(item => item.id === source.id)
+  const next = main[sourceIndex + 1]
+  if (!next || node.position.y !== next.position.y) fail(`${summary(source)} 的失败节点不在下一层`)
+  if (node.position.x <= source.position.x + 190) fail(`${summary(source)} 的失败节点没有放到右侧`)
+}
+
+const alarm = read(process.argv[3])
+const alarmBy = new Map(alarm.nodes.map(node => [node.id, node]))
+const column = ['每天8点', '拉取', '转换', '写入'].map(name => alarm.nodes.find(node => summary(node) === name))
+if (!same(column.map(node => node.position.x))) fail('定时流程主流程不在同一列')
+const notes = alarm.nodes.filter(node => summary(node) === '组装告警')
+for (const note of notes) {
+  const source = alarmBy.get(alarm.edges.find(edge => edge.target === note.id).source)
+  const sourceIndex = column.findIndex(item => item.id === source.id)
+  const next = column[sourceIndex + 1]
+  const wantY = next ? next.position.y : source.position.y + 132
+  if (note.position.y !== wantY) fail('组装告警没有比来源低一层')
+  const send = alarm.nodes.find(node => summary(node) === '失败告警'
+    && alarm.edges.some(edge => edge.source === note.id && edge.target === node.id))
+  if (!send) fail('组装告警没有接到失败告警')
+  if (send.position.x !== note.position.x) fail('失败告警没有在组装告警正下方')
+  if (send.position.y !== note.position.y + 132) fail('失败告警没有紧挨着组装告警')
+}
+const lanes = [...new Set(notes.map(node => node.position.x))].sort((a, b) => a - b)
+if (lanes.length < 2 || lanes[1] < lanes[0] + 190) fail('重叠的告警块没有挪到第二条道')
 EOF
 then
-  echo "ok   失败节点和来源只差一层"
+  echo "ok   竖排主流程同一列，其余在旁边"
 else
-  echo "FAIL 失败节点没有就近排"; failures=$((failures + 1))
+  echo "FAIL 竖排主流程没有排成一条直线"; failures=$((failures + 1))
+fi
+
+write_flow() {
+  node -e "$1" >"$2"
+}
+write_flow '
+const node = (id, extra) => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id }, ...extra })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["a","b","m1","m2","c"].map(id => node(id)).concat([node("tall", { style: { width: 190, height: 400 } })]),
+  edges: [edge("a","b","Success"), edge("b","m1","是"), edge("m1","m2","Success"), edge("m2","c","Success"), edge("b","tall","否"), edge("tall","c","Success")],
+}))
+' "$OUT/rejoin.json"
+expect 0 "竖排汇回" node "$HERE/layout.mjs" "$OUT/rejoin.json" -o "$OUT/rejoin-out.json"
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["a","b","c","p","q","r"].map(node),
+  edges: [edge("a","b","Success"), edge("b","c","Success"), edge("b","p","Failure"), edge("p","q","Success"), edge("c","r","Failure")],
+}))
+' "$OUT/lanes.json"
+expect 0 "竖排分道" node "$HERE/layout.mjs" "$OUT/lanes.json" -o "$OUT/lanes-out.json"
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t, name) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name, label: name }] } })
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: ["a","b","c","s1","s2","s3","s4","s5"].map(node),
+  edges: [edge("a","b","Success"), edge("b","c","Success"), edge("b","s1","Failure"), edge("s1","s2","Success"), edge("s2","s3","Success"), edge("s3","s4","Success"), edge("s4","s5","Success")],
+}))
+' "$OUT/long-side.json"
+expect 0 "竖排长失败链" node "$HERE/layout.mjs" "$OUT/long-side.json" -o "$OUT/long-side-out.json"
+if node - "$OUT/rejoin-out.json" "$OUT/lanes-out.json" "$OUT/long-side-out.json" <<'EOF'
+const fs = require('node:fs')
+const fail = message => { console.error(message); process.exit(1) }
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const at = (flow, id) => flow.nodes.find(node => node.id === id)
+const columnX = (flow, ids) => {
+  const nodes = ids.map(id => at(flow, id))
+  if (!nodes.every(node => node.position.x === nodes[0].position.x)) fail(`${ids.join('-')} 不在同一列`)
+  return nodes
+}
+const rejoin = read(process.argv[2])
+const main = columnX(rejoin, ['a', 'b', 'm1', 'm2', 'c'])
+if (main[1].position.y - main[0].position.y !== 132) fail('单出口层距不是 74')
+if (main[2].position.y - main[1].position.y !== 162) fail('两个出口层距不是 104')
+const tall = at(rejoin, 'tall')
+if (tall.position.y !== main[2].position.y) fail('否支路没有落到下一层')
+if (tall.position.x <= main[1].position.x + 190) fail('否支路没有放到右侧')
+if (at(rejoin, 'c').position.y < tall.position.y + 400 + 74) fail('汇回点没有留在否支路下面')
+const lanes = read(process.argv[3])
+const laneMain = columnX(lanes, ['a', 'b', 'c'])
+if (at(lanes, 'p').position.y !== laneMain[2].position.y) fail('第一块没有落到下一层')
+if (at(lanes, 'q').position.x !== at(lanes, 'p').position.x) fail('块内没有往下排')
+if (at(lanes, 'r').position.y !== laneMain[2].position.y + 132) fail('末端支路没有再低一层')
+if (at(lanes, 'r').position.x < at(lanes, 'p').position.x + 190) fail('重叠的块没有往右挪')
+const side = read(process.argv[4])
+columnX(side, ['a', 'b', 'c'])
+if (['s1', 's2', 's3', 's4', 's5'].some(id => at(side, id).position.x === at(side, 'a').position.x)) {
+  fail('更长的失败链被当成了主流程')
+}
+EOF
+then
+  echo "ok   汇回点下移，重叠块分道，长失败链仍在旁边"
+else
+  echo "FAIL 竖排分块结果不对"; failures=$((failures + 1))
+fi
+
+node <<'EOF' >"$OUT/lr-spec.json"
+const nodes = ['a','b','c','d','e'].map(id => ({ id, type: 'default', position: { x: 0, y: 0 }, data: { summary: id } }))
+const edge = (s, t, name, label) => ({ id: s + '_' + t, source: s, target: t, data: { relations: [{ name, label }] } })
+process.stdout.write(JSON.stringify({ direction: 'LR', nodes, edges: [
+  edge('a','b','Success','成功'), edge('a','d','Failure','失败'), edge('a','e','Invalid','无效'),
+  edge('b','c','Success','这是一段很长的出口说明文字'),
+]}))
+EOF
+expect 0 "横排主列" node "$HERE/layout.mjs" "$OUT/lr-spec.json" --direction LR -o "$OUT/lr-out.json"
+if node - "$OUT/lr-out.json" <<'EOF'
+const flow = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
+const fail = message => { console.error(message); process.exit(1) }
+const at = id => flow.nodes.find(node => node.id === id)
+const main = ['a','b','c'].map(at)
+if (!main.every(node => node.position.y === main[0].position.y)) fail('横排主流程不在同一行')
+if (main[1].position.x - main[0].position.x !== 360) fail('三个出口的横排层距不是 170')
+if (main[2].position.x - main[1].position.x <= 360) fail('长出口文字没有把横排层距加大')
+const side = at('d')
+if (side.position.x !== main[1].position.x || side.position.y <= main[0].position.y) fail('横排支路没有落到下一列的下方')
+EOF
+then
+  echo "ok   横排主流程同一行，支路在下方，长文字加大层距"
+else
+  echo "FAIL 横排主列不对"; failures=$((failures + 1))
 fi
 
 expect 0 "draft 看没有默认值的节点" node "$HERE/draft.mjs" "$OUT/http-js-out.json" --dir "$FIX/catalog"

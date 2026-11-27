@@ -6,6 +6,7 @@
  *
  * 布局函数与控制台 composables/applyLayout.js、edges/routingMetrics.js、edges/edgeLabelSize.js 逐行对应，
  * 改动常量或流程时两边一起改，否则脚本排出的画布和控制台点「自动排列」不一致。
+ * 主流程排成一条直线（竖排同一列、横排同一行），其余节点按挂接点分块放在旁边的下一层。
  *
  * 退出码：0 成功；1 --check 发现坐标需要变化；3 文件或图结构有问题。
  */
@@ -722,12 +723,19 @@ function getScopeEdges(scopeId, units, edges, hierarchy) {
     if (!unitIds.has(source.id) || !unitIds.has(target.id)) continue
     const key = `${source.id}\0${target.id}`
     const label = edgeLabelSize(edge)
+    const relations = []
+    for (const item of edge?.data?.relations ?? []) {
+      if (item?.name && !relations.includes(item.name)) relations.push(item.name)
+    }
     const existing = byKey.get(key)
     if (existing) {
       existing.label = maxLabel(existing.label, label)
+      for (const name of relations) {
+        if (!existing.relations.includes(name)) existing.relations.push(name)
+      }
       continue
     }
-    const entry = { source: source.id, target: target.id, sourceHandle: edge.sourceHandle ?? null, label }
+    const entry = { source: source.id, target: target.id, sourceHandle: edge.sourceHandle ?? null, label, relations }
     byKey.set(key, entry)
     result.push(entry)
   }
@@ -1180,24 +1188,253 @@ function placeSharedSinks(sinks, core, coreEdges, sinkEdges, direction) {
   })
 }
 
+/** 一样长时优先这些出口，主流程走成功的那一支 */
+const PREFERRED_EXITS = new Set(['Success', 'success', 'true', 'True', '是', 'yes', 'YES'])
+
+function exitRank(edge) {
+  return (edge.relations ?? []).some(name => PREFERRED_EXITS.has(name)) ? 0 : 1
+}
+
+function failureOnlyEdge(edge) {
+  const names = edge.relations ?? []
+  return names.length > 0 && names.every(name => name === 'Failure')
+}
+
+function rankedOuts(edges) {
+  const ordered = orderedOutEdges(edges)
+  const outs = new Map()
+  for (const [source, list] of ordered) {
+    outs.set(source, list
+      .map((edge, index) => ({ edge, index }))
+      .sort((a, b) => exitRank(a.edge) - exitRank(b.edge) || a.index - b.index)
+      .map(item => item.edge))
+  }
+  return outs
+}
+
 /**
- * Dagre 排版，不折行。回边（回环）不参与分层，主线和循环体排直，回连交给连线路由在外侧绕。
- * 共用收尾节点也先不参与：连向它的长线会让 Dagre 把主链一层层挤歪，主体排好后再放到尽头。
+ * 竖排主流程。去掉只含 Failure 的边后，从原本的入口走最长的一条。
+ * 失败处理内部的长链不会因此变成主流程。一样长时取靠前的出口。
+ */
+function mainPath(units, forward) {
+  if (!units.length) return []
+  const byId = new Map(units.map(node => [node.id, node]))
+  const kept = forward.filter(edge => byId.has(edge.source) && byId.has(edge.target) && !failureOnlyEdge(edge))
+  const fullIn = new Map(units.map(node => [node.id, 0]))
+  for (const edge of forward) {
+    if (byId.has(edge.source) && byId.has(edge.target)) fullIn.set(edge.target, fullIn.get(edge.target) + 1)
+  }
+  const ranked = rankedOuts(kept)
+  const indegree = new Map(units.map(node => [node.id, 0]))
+  for (const edge of kept) indegree.set(edge.target, indegree.get(edge.target) + 1)
+  const order = units.filter(node => fullIn.get(node.id) === 0).map(node => node.id)
+  const queued = new Set(order)
+  for (let index = 0; index < order.length; index++) {
+    for (const edge of ranked.get(order[index]) || []) {
+      const left = indegree.get(edge.target) - 1
+      indegree.set(edge.target, left)
+      if (left === 0 && !queued.has(edge.target)) {
+        queued.add(edge.target)
+        order.push(edge.target)
+      }
+    }
+  }
+
+  const depth = new Map(order.map(id => [id, 1]))
+  const previous = new Map()
+  let tail = order[0]
+  for (const id of order) {
+    for (const edge of ranked.get(id) || []) {
+      const next = depth.get(id) + 1
+      if (next > (depth.get(edge.target) ?? 0)) {
+        depth.set(edge.target, next)
+        previous.set(edge.target, id)
+        if (next > depth.get(tail)) tail = edge.target
+      }
+    }
+    if ((depth.get(id) ?? 0) > (depth.get(tail) ?? 0)) tail = id
+  }
+
+  const nodes = []
+  const seen = new Set()
+  let current = tail
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    nodes.push(byId.get(current))
+    current = previous.get(current)
+  }
+  return nodes.reverse().filter(Boolean)
+}
+
+/** 主流程以外的节点按连通分块。每块记下从主流程进来的第一条边，以及汇回主流程的边 */
+function sideBlocks(units, forward, path) {
+  const pathIds = new Set(path.map(node => node.id))
+  const pathIndex = new Map(path.map((node, index) => [node.id, index]))
+  const rest = units.filter(node => !pathIds.has(node.id))
+  if (!rest.length) return []
+  const restIds = new Set(rest.map(node => node.id))
+  const inner = forward.filter(edge => restIds.has(edge.source) && restIds.has(edge.target))
+  const ranked = rankedOuts(forward)
+  const edgeOrder = new Map()
+  let seq = 0
+  for (const node of path) {
+    for (const edge of ranked.get(node.id) || []) edgeOrder.set(edgeKey(edge), seq++)
+  }
+  const incomingRank = (edge) => (pathIndex.get(edge.source) ?? 0) * 100000
+    + (edgeOrder.get(edgeKey(edge)) ?? 0)
+  return connectedComponents(rest, inner).map((nodes) => {
+    const ids = new Set(nodes.map(node => node.id))
+    const incoming = forward
+      .filter(edge => pathIds.has(edge.source) && ids.has(edge.target))
+      .sort((a, b) => incomingRank(a) - incomingRank(b))
+    const rejoins = forward
+      .filter(edge => ids.has(edge.source) && pathIds.has(edge.target))
+      .sort((a, b) => pathIndex.get(a.target) - pathIndex.get(b.target))
+    return { nodes, attach: incoming[0] ?? null, rejoins }
+  }).sort((a, b) => incomingRank(a.attach ?? { source: '', target: '' })
+    - incomingRank(b.attach ?? { source: '', target: '' }))
+}
+
+function boxesOverlap(a, b) {
+  return a.minX < b.minX + b.width && a.minX + a.width > b.minX
+    && a.minY < b.minY + b.height && a.minY + a.height > b.minY
+}
+
+/**
+ * 一个节点到下一张卡片的净空。出口 2 个、3 个以上各加一档（竖排 104 / 120，横排 140 / 170）。
+ * 扇出层距已经留了分叉主干，出口文字只在自己比这一档更宽时再加，避免 2 个出口被抬到和 3 个一样。
+ */
+function segmentGap(direction, degree, labels) {
+  const horizontal = isHorizontalDir(direction)
+  const count = Math.max(degree, 1)
+  let gap = fanoutRankSeparation(direction, count)
+  for (const label of labels) {
+    if (!label) continue
+    gap = Math.max(gap, labelRankSeparation(label, horizontal, false))
+  }
+  return gap
+}
+
+/**
+ * 主流程排成一条直线：竖排同一列，横排同一行。
+ * 其余按挂接点分块放到旁边的下一层（竖排右侧、横排下方）。
+ * 和已经放下的块重叠时沿交叉轴往外挪。汇回主流程时不够远就把后面的主流程往后推。
+ */
+function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide) {
+  if (!units.length) return false
+  const path = mainPath(units, forward)
+  if (!path.length) return false
+  const horizontal = isHorizontalDir(direction)
+  const byId = new Map(units.map(node => [node.id, node]))
+  const flowSize = node => (horizontal ? getNodeSize(node).w : getNodeSize(node).h)
+  const crossSize = node => (horizontal ? getNodeSize(node).h : getNodeSize(node).w)
+  const flowOf = node => (horizontal ? node.position.x : node.position.y)
+  const setFlow = (node, value) => {
+    node.position = horizontal ? { ...node.position, x: value } : { ...node.position, y: value }
+  }
+  const outCount = new Map()
+  const outLabels = new Map()
+  for (const edge of forward) {
+    outCount.set(edge.source, (outCount.get(edge.source) || 0) + 1)
+    if (!outLabels.has(edge.source)) outLabels.set(edge.source, [])
+    if (edge.label) outLabels.get(edge.source).push(edge.label)
+  }
+  const gapAfter = node => segmentGap(direction, outCount.get(node.id) || 0, outLabels.get(node.id) ?? [])
+  const maxCross = Math.max(...path.map(crossSize))
+  const crossOrigin = horizontal ? marginy : marginx
+  const center = crossOrigin + maxCross / 2
+  const pathIndex = new Map(path.map((node, index) => [node.id, index]))
+  let flow = horizontal ? marginx : marginy
+  for (const node of path) {
+    const cross = center - crossSize(node) / 2
+    node.position = horizontal ? { x: flow, y: cross } : { x: cross, y: flow }
+    flow += flowSize(node) + gapAfter(node)
+  }
+
+  const { maxWidth, maxHeight } = typicalNodeSize(units)
+  const laneGap = crossAxisSeparation(direction, 0, maxWidth, maxHeight)
+  const mainCrossEnd = Math.max(...path.map(node => (horizontal ? node.position.y : node.position.x) + crossSize(node)))
+  const blocks = sideBlocks(units, forward, path)
+  const placed = []
+  const shiftAfter = (index, delta) => {
+    if (delta <= 0) return
+    for (let cursor = index; cursor < path.length; cursor++) setFlow(path[cursor], flowOf(path[cursor]) + delta)
+    for (const block of placed) {
+      if (block.anchorIndex >= index) shiftNodes(block.nodes, horizontal ? delta : 0, horizontal ? 0 : delta)
+    }
+  }
+
+  for (const block of blocks) {
+    const innerIds = new Set(block.nodes.map(node => node.id))
+    const inner = forward.filter(edge => innerIds.has(edge.source) && innerIds.has(edge.target))
+    if (!layoutGraph(block.nodes, inner, direction, 0, 0, { splitWide })) return false
+    const entry = (block.attach && byId.get(block.attach.target)) || block.nodes[0]
+    const anchor = (block.attach && byId.get(block.attach.source)) || path[0]
+    const anchorIndex = pathIndex.get(anchor.id) ?? 0
+    const entryFlow = flowOf(anchor) + flowSize(anchor) + gapAfter(anchor)
+    const entryCross = mainCrossEnd + laneGap
+    shiftNodes(
+      block.nodes,
+      (horizontal ? entryFlow : entryCross) - entry.position.x,
+      (horizontal ? entryCross : entryFlow) - entry.position.y,
+    )
+
+    const obstacles = [
+      ...path.map(node => boundsOf([node])),
+      ...placed.map(item => boundsOf(item.nodes)),
+    ]
+    let guard = 0
+    while (guard++ <= obstacles.length) {
+      const box = boundsOf(block.nodes)
+      const start = horizontal ? box.minY : box.minX
+      const across = horizontal ? 'height' : 'width'
+      let next = start
+      let hit = false
+      for (const other of obstacles) {
+        if (!boxesOverlap(box, other)) continue
+        hit = true
+        next = Math.max(next, (horizontal ? other.minY : other.minX) + other[across] + laneGap)
+      }
+      if (!hit || next <= start) break
+      shiftNodes(block.nodes, horizontal ? 0 : next - start, horizontal ? next - start : 0)
+    }
+
+    for (const edge of block.rejoins) {
+      const target = byId.get(edge.target)
+      const index = pathIndex.get(edge.target)
+      if (!target || index == null || index <= anchorIndex) continue
+      const gap = segmentGap(direction, outCount.get(edge.source) || 1, edge.label ? [edge.label] : [])
+      const box = boundsOf(block.nodes)
+      const blockEnd = horizontal ? box.minX + box.width : box.minY + box.height
+      shiftAfter(index, blockEnd + gap - flowOf(target))
+    }
+    placed.push({ nodes: block.nodes, anchorIndex })
+  }
+  return true
+}
+
+/**
+ * 回边不参与分层，回连交给连线路由在外侧绕。
+ * 主流程排成一条直线，其余分块放在旁边的下一层。排不出时退回 Dagre。
+ * 共用收尾节点先拿出去，主体排好后再放到尽头。
  */
 function layoutScopeUnits(units, scopeEdges, direction, marginx, marginy, splitWide = false) {
   const { forward, order } = splitBackEdges(units, scopeEdges, direction)
   const sinks = findSharedSinks(units, forward)
-  if (sinks.length) {
-    const sinkIds = new Set(sinks.map(node => node.id))
-    const core = units.filter(node => !sinkIds.has(node.id))
-    const coreEdges = forward.filter(edge => !sinkIds.has(edge.source) && !sinkIds.has(edge.target))
-    if (core.length && layoutGraph(core, coreEdges, direction, marginx, marginy, { order, splitWide })) {
-      const sinkEdges = forward.filter(edge => sinkIds.has(edge.target))
-      placeSharedSinks(sinks, core, coreEdges, sinkEdges, direction)
-      return true
-    }
+  const sinkIds = new Set(sinks.map(node => node.id))
+  const core = sinkIds.size ? units.filter(node => !sinkIds.has(node.id)) : units
+  const coreEdges = sinkIds.size
+    ? forward.filter(edge => !sinkIds.has(edge.source) && !sinkIds.has(edge.target))
+    : forward
+  const options = { order, splitWide }
+  const laid = layoutMainColumn(core, coreEdges, direction, marginx, marginy, splitWide)
+    || (core.length > 0 && layoutGraph(core, coreEdges, direction, marginx, marginy, options))
+  if (laid && sinkIds.size) {
+    placeSharedSinks(sinks, core, coreEdges, forward.filter(edge => sinkIds.has(edge.target)), direction)
+    return true
   }
-  return layoutGraph(units, forward, direction, marginx, marginy, { order, splitWide })
+  if (laid) return true
+  return layoutGraph(units, forward, direction, marginx, marginy, options)
 }
 
 function layoutDirectChildren(scopeId, children, edges, direction, hierarchy) {
