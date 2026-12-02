@@ -42,7 +42,7 @@
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
- * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（标题，框、名称边框和文字都是 #3e4441 的 2px 实线）、多段粗略原点、
+ * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（按出现顺序换色，框、名称边框和文字同色，填充 8%）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
@@ -745,7 +745,22 @@ function buildExecData(spec, lookup, report, useDefaults) {
   return data
 }
 
-function groupNode(spec, id) {
+/** 与控制台分组色板里非白色一致，躲开连线用的灰、绿、蓝、红。 */
+const GROUP_TONES = ['#2f8a9a', '#5c548e', '#8a64b0', '#8a5070', '#c47a8a', '#d4896a', '#c4923a']
+const GROUP_FILL_OPACITY = 0.08
+
+function nextGroupTone(state) {
+  const free = GROUP_TONES.find(color => !state.used.has(color))
+  if (free) {
+    state.used.add(free)
+    return free
+  }
+  const color = GROUP_TONES[state.extra % GROUP_TONES.length]
+  state.extra += 1
+  return color
+}
+
+function groupNode(spec, id, color) {
   const label = String(spec.group)
   return {
     id,
@@ -759,11 +774,13 @@ function groupNode(spec, id) {
       isLayoutNode: true,
       parameters: {
         groupLabel: label,
+        groupColor: color,
+        groupOpacity: GROUP_FILL_OPACITY,
         groupBorderStyle: 'solid',
         groupBorderWidth: 2,
-        groupBorderColor: '#3e4441',
-        groupLabelBorderColor: '#3e4441',
-        groupTextColor: '#3e4441',
+        groupBorderColor: color,
+        groupLabelBorderColor: color,
+        groupTextColor: color,
       },
     },
   }
@@ -997,6 +1014,15 @@ async function main() {
   const rows = []
   const pendingParents = []
   const switched = []
+  const usedGroupTones = {
+    used: new Set(
+      flow.nodes
+        .filter(node => node.type === 'group')
+        .map(node => String(node.data?.parameters?.groupBorderColor ?? '').toLowerCase())
+        .filter(color => GROUP_TONES.includes(color)),
+    ),
+    extra: 0,
+  }
 
   for (const item of spec.nodes) {
     if (!isObject(item)) {
@@ -1060,7 +1086,7 @@ async function main() {
     }
     const id = item.id && !taken.has(item.id) ? (taken.add(item.id), item.id) : newId()
     let node
-    if (item.group !== undefined) node = groupNode(item, id)
+    if (item.group !== undefined) node = groupNode(item, id, nextGroupTone(usedGroupTones))
     else if (item.comment !== undefined) node = commentNode(item, id)
     else if (item.name) {
       const { bundleName } = splitBundle(item.bundle)
