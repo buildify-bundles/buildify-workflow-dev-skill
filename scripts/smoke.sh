@@ -42,7 +42,11 @@ if (!flow.edges.every(edge => edge.id === `${edge.source}_${edge.target}`)) fail
 if (!flow.edges.every(edge => edge.data.relations.every(rel => rel.name && rel.label))) fail('出口缺 name / label')
 const group = flow.nodes.find(node => node.type === 'group')
 if (!group?.style?.width) fail('分组框没有排版尺寸')
-if (JSON.stringify(Object.keys(group.data.parameters)) !== '["groupLabel"]') fail('分组 parameters 应只有 groupLabel，样式走系统默认')
+const params = group.data.parameters
+const borderKeys = ['groupLabel', 'groupBorderStyle', 'groupBorderWidth', 'groupBorderColor', 'groupLabelBorderColor', 'groupTextColor']
+if (JSON.stringify(Object.keys(params)) !== JSON.stringify(borderKeys)) fail(`分组 parameters 键应为 ${borderKeys.join(', ')}，现在是 ${Object.keys(params).join(', ')}`)
+if (params.groupBorderStyle !== 'solid' || params.groupBorderWidth !== 2) fail('分组边框应为 2px 实线')
+if (params.groupBorderColor !== '#3e4441' || params.groupLabelBorderColor !== '#3e4441' || params.groupTextColor !== '#3e4441') fail('分组框、名称边框和文字颜色应一致')
 if (exec.filter(node => node.parentNode === group.id).length !== 6) fail('分组里应有 6 个节点')
 const send = exec.find(node => node.data.summary === '发送日报')
 if (send.data.credentials?.credentialsId?.name !== 'test-prod' || send.data.parameters.credentialsId?.name !== 'test-prod') fail('凭证没同时写进 credentials 和 parameters')

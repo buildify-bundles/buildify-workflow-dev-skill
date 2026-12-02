@@ -42,7 +42,7 @@
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
- * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（只写标题，样式走系统默认）、多段粗略原点、
+ * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（标题，框、名称边框和文字都是 #3e4441 的 2px 实线）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
@@ -757,7 +757,14 @@ function groupNode(spec, id) {
       label: 'group',
       summary: label,
       isLayoutNode: true,
-      parameters: { groupLabel: label },
+      parameters: {
+        groupLabel: label,
+        groupBorderStyle: 'solid',
+        groupBorderWidth: 2,
+        groupBorderColor: '#3e4441',
+        groupLabelBorderColor: '#3e4441',
+        groupTextColor: '#3e4441',
+      },
     },
   }
 }
