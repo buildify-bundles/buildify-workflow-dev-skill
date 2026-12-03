@@ -42,7 +42,7 @@
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
- * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（按出现顺序换色，框、名称边框和文字同色，填充 8%）、多段粗略原点、
+ * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（按出现顺序换色，框、名称边框和文字同色，不写填充透明度）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
@@ -747,7 +747,6 @@ function buildExecData(spec, lookup, report, useDefaults) {
 
 /** 与控制台分组色板里非白色一致，躲开连线用的灰、绿、蓝、红。 */
 const GROUP_TONES = ['#2f8a9a', '#5c548e', '#8a64b0', '#8a5070', '#c47a8a', '#d4896a', '#c4923a']
-const GROUP_FILL_OPACITY = 0.08
 
 function nextGroupTone(state) {
   const free = GROUP_TONES.find(color => !state.used.has(color))
@@ -775,7 +774,6 @@ function groupNode(spec, id, color) {
       parameters: {
         groupLabel: label,
         groupColor: color,
-        groupOpacity: GROUP_FILL_OPACITY,
         groupBorderStyle: 'solid',
         groupBorderWidth: 2,
         groupBorderColor: color,
