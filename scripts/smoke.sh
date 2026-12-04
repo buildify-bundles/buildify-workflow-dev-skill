@@ -17,7 +17,7 @@ expect() {
   if [ "$got" -eq "$want" ]; then
     echo "ok   $name"
   else
-    echo "FAIL $name（退出码 $got，期望 $want）"
+    echo "FAIL ${name}（退出码 ${got}，期望 ${want}）"
     sed 's/^/     /' "$OUT/last.log"
     failures=$((failures + 1))
   fi
@@ -43,12 +43,11 @@ if (!flow.edges.every(edge => edge.data.relations.every(rel => rel.name && rel.l
 const group = flow.nodes.find(node => node.type === 'group')
 if (!group?.style?.width) fail('分组框没有排版尺寸')
 const params = group.data.parameters
-const groupKeys = ['groupLabel', 'groupColor', 'groupOpacity', 'groupBorderColor', 'groupTextColor']
+const groupKeys = ['groupLabel', 'groupColor', 'groupBorderColor', 'groupTextColor']
 if (JSON.stringify(Object.keys(params)) !== JSON.stringify(groupKeys)) fail(`分组 parameters 键应为 ${groupKeys.join(', ')}，现在是 ${Object.keys(params).join(', ')}`)
-if (params.groupColor !== '#2f8a9a' || params.groupOpacity !== 0.02) fail('第一个分组应为海青底、透明度 0.02')
-if (params.groupBorderColor !== '#5c548e' || params.groupTextColor !== params.groupBorderColor) fail('第一个分组应为暮紫框，名称色与边框相同')
-if (params.groupColor === params.groupBorderColor) fail('背景和边框不应同色')
-for (const key of ['groupBorderStyle', 'groupBorderWidth', 'groupLabelBorderColor', 'groupRadius']) {
+if (params.groupColor !== '#2f8a9a') fail('第一个分组应为海青')
+if (params.groupBorderColor !== params.groupColor || params.groupTextColor !== params.groupColor) fail('背景、边框和名称色应一致')
+for (const key of ['groupOpacity', 'groupBorderStyle', 'groupBorderWidth', 'groupLabelBorderColor', 'groupRadius']) {
   if (key in params) fail(`分组不应写入默认样式字段 ${key}`)
 }
 if (exec.filter(node => node.parentNode === group.id).length !== 6) fail('分组里应有 6 个节点')
@@ -303,11 +302,39 @@ node -e "
 const fs=require('node:fs');
 const spec=JSON.parse(fs.readFileSync('$OUT/per-source.json','utf8'));
 for (const node of spec.nodes) delete node.perSource;
+fs.writeFileSync('$OUT/per-source-auto.json', JSON.stringify(spec));
+for (const node of spec.nodes) if (node.key==='note') node.perSource=false;
 fs.writeFileSync('$OUT/per-source-plain.json', JSON.stringify(spec));
 "
-expect 0 "perSource 基线" node "$HERE/build.mjs" "$OUT/per-source-plain.json" -o "$OUT/per-source-plain-out.json" --dir "$FIX/catalog" --no-layout
+expect 0 "不写 perSource 时收口节点自动拆开" node "$HERE/build.mjs" "$OUT/per-source-auto.json" -o "$OUT/per-source-auto-out.json" --dir "$FIX/catalog" --no-layout
+if grep -q "收口节点" "$OUT/last.log"; then
+  echo "FAIL 自动拆开后不应再报收口节点"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+elif node -e "
+const flow=require('$OUT/per-source-auto-out.json');
+const notes=flow.nodes.filter(n=>n.data?.summary==='组装告警');
+const sends=flow.nodes.filter(n=>n.data?.summary==='发送告警');
+process.exit(notes.length===2 && sends.length===2 && notes.every(n=>flow.edges.filter(e=>e.target===n.id).length===1)?0:1)"; then
+  echo "ok   告警链按来源复制，每份只有一条入边"
+else
+  echo "FAIL 收口节点没有自动拆开"; failures=$((failures + 1))
+fi
+expect 0 "perSource false 保持共用" node "$HERE/build.mjs" "$OUT/per-source-plain.json" -o "$OUT/per-source-plain-out.json" --dir "$FIX/catalog" --no-layout
+if grep -q "收口节点：2 条入边汇到这里（来源：步骤甲、步骤乙）" "$OUT/last.log" \
+  && [ "$(node -e "const f=require('$OUT/per-source-plain-out.json');console.log(f.nodes.filter(n=>n.data?.summary==='组装告警').length)")" = 1 ]; then
+  echo "ok   perSource false 不拆开，报收口节点并列出来源"
+else
+  echo "FAIL perSource false 的结果不对"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+fi
 PLAIN_ID=$(node -e "const f=require('$OUT/per-source-plain-out.json');process.stdout.write(f.nodes.find(n=>n.data?.summary==='组装告警').id)")
 printf '%s\n' "{\"nodes\":[{\"id\":\"$PLAIN_ID\",\"perSource\":true}]}" >"$OUT/per-source-base.json"
+printf '%s\n' '{"nodes":[]}' >"$OUT/patch-none.json"
+expect 0 "--base 只改参数时不拆已有收口节点" node "$HERE/build.mjs" "$OUT/patch-none.json" --base "$OUT/per-source-plain-out.json" -o "$OUT/per-source-keep.json" --dir "$FIX/catalog" --no-layout
+if grep -q "收口节点" "$OUT/last.log" \
+  && [ "$(node -e "const f=require('$OUT/per-source-keep.json');console.log(f.nodes.filter(n=>n.data?.summary==='组装告警').length)")" = 1 ]; then
+  echo "ok   已有收口节点只报不拆"
+else
+  echo "FAIL 已有收口节点被自动拆开或没报"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+fi
 expect 0 "perSource 改已有" node "$HERE/build.mjs" "$OUT/per-source-base.json" --base "$OUT/per-source-plain-out.json" -o "$OUT/per-source-base-out.json" --dir "$FIX/catalog" --no-layout
 if node -e "
 const flow=require('$OUT/per-source-base-out.json');
@@ -319,6 +346,30 @@ else
   echo "FAIL --base 上 perSource 没拆开"; failures=$((failures + 1))
 fi
 
+# 交叉：a→d 与 b→c 斜穿一次；p→q 是回边（目标在上游），不计
+# （build --base 的底稿比较放在「定时告警就近排版」之后，复用三步告警的 spec）
+write_cross() {
+  node -e '
+const node = (id, x, y) => ({ id, type: "default", position: { x, y }, data: { summary: id, icon: "js.svg" } })
+const edge = (s, t) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name: "Success", label: "成功" }] } })
+const edges = [edge("a","d"), edge("p","q")]
+if (process.argv[1] === "cross") edges.push(edge("b","c"))
+process.stdout.write(JSON.stringify({ direction: "TB",
+  nodes: [node("a",0,0), node("b",300,0), node("c",0,200), node("d",300,200), node("p",-300,400), node("q",700,-200)], edges }))
+' "$1" >"$2"
+}
+write_cross cross "$OUT/cross.json"
+write_cross plain "$OUT/cross-base.json"
+expect 0 "check 报连线交叉" node "$HERE/check.mjs" "$OUT/cross.json"
+if grep -q "连线交叉约 1 处" "$OUT/last.log" && grep -q "a → d（1 处）" "$OUT/last.log" && grep -q "b → c（1 处）" "$OUT/last.log"; then
+  echo "ok   交叉数不计回边，并点名交叉的边"
+else
+  echo "FAIL 交叉计数或点名不对"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+fi
+expect 0 "check --max-crossings 放宽" node "$HERE/check.mjs" "$OUT/cross.json" --max-crossings 1
+if grep -q "连线交叉" "$OUT/last.log"; then echo "FAIL 阈值内不应报交叉"; failures=$((failures + 1)); else echo "ok   阈值内不报交叉"; fi
+expect 0 "check --baseline 比底稿" node "$HERE/check.mjs" "$OUT/cross.json" --max-crossings 5 --baseline "$OUT/cross-base.json"
+if grep -q "比底稿多 1 处" "$OUT/last.log"; then echo "ok   比底稿多时报交叉"; else echo "FAIL 没报比底稿多"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1)); fi
 cat >"$OUT/near.json" <<EOF
 {"nodes":[
   {"key":"api","http":{"method":"GET","path":"/p","validate":["query.a"]}},
@@ -330,6 +381,11 @@ cat >"$OUT/near.json" <<EOF
 ],"edges":[["api","s1"],["s1","s2"],["s2","s3"],["s3","s4"],["s4","reply"]]}
 EOF
 expect 0 "五步接口就近 500 排版" node "$HERE/build.mjs" "$OUT/near.json" -o "$OUT/near-out.json" --dir "$FIX/catalog"
+if grep -qE "连线交叉|收口节点" "$OUT/last.log"; then
+  echo "FAIL 每个失败一颗应答时不应有交叉或收口"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+else
+  echo "ok   单节点失败处理没有交叉"
+fi
 cat >"$OUT/alarm-layout.json" <<EOF
 {"nodes":[
   {"key":"cron","bundle":"buildify/core","name":"SchedulerNode","summary":"每天8点","parameters":{"triggerType":"daily","triggerHours":8}},
@@ -341,6 +397,19 @@ cat >"$OUT/alarm-layout.json" <<EOF
 ],"edges":[["cron","a"],["a","b"],["b","c"],["a","note","Failure"],["b","note","Failure"],["c","note","Failure"],["note","send"]]}
 EOF
 expect 0 "定时告警就近排版" node "$HERE/build.mjs" "$OUT/alarm-layout.json" -o "$OUT/alarm-layout-out.json" --dir "$FIX/catalog"
+
+# build --base 自动和底稿比：共用告警排在尽头没有交叉，按来源拆成三段两节点告警链后相邻两份会交叉
+sed 's/"perSource":true/"perSource":false/' "$OUT/alarm-layout.json" >"$OUT/alarm-shared.json"
+expect 0 "排版后的共用告警底稿" node "$HERE/build.mjs" "$OUT/alarm-shared.json" -o "$OUT/cross-draft.json" --dir "$FIX/catalog"
+if grep -q "连线交叉" "$OUT/last.log"; then echo "FAIL 共用告警底稿不应有交叉"; failures=$((failures + 1)); fi
+DRAFT_NOTE=$(node -e "const f=require('$OUT/cross-draft.json');process.stdout.write(f.nodes.find(n=>n.data?.summary==='组装告警').id)")
+printf '%s\n' "{\"nodes\":[{\"id\":\"$DRAFT_NOTE\",\"perSource\":true}]}" >"$OUT/cross-patch.json"
+expect 0 "build --base 拆开后比底稿" node "$HERE/build.mjs" "$OUT/cross-patch.json" --base "$OUT/cross-draft.json" -o "$OUT/cross-split.json" --dir "$FIX/catalog"
+if grep -q "比底稿多" "$OUT/last.log"; then
+  echo "ok   build --base 交叉变多时报出来"
+else
+  echo "FAIL build --base 没和底稿比较交叉"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+fi
 if node - "$OUT/near-out.json" "$OUT/alarm-layout-out.json" <<'EOF'
 const fs = require('node:fs')
 const fail = message => { console.error(message); process.exit(1) }

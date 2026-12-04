@@ -87,14 +87,15 @@ description: >-
 
 **写 spec，不手写画布 JSON。** spec 只写业务内容（节点 `key` / `bundle` / `name` / `summary` / `parameters` / `credentials` / `parent`，边 `[from, to, 出口]`），格式见 `build.mjs --help`，骨架见 recipes。HTTP 入口写 `http` 宏，触发器、入参校验、400 应答和每个节点就近的 500 应答由脚本展开。只有脚本表达不了的改动才手改 JSON，改完跑 `check.mjs --fix` 和 `layout.mjs`。
 
-build 的 WARNING 都要处理：必填没填（只查当前显示的字段）、凭证槽没绑、JS 下游误用 `msg.output`、表达式写法、`summary` 超长、JS 没注释、SQL 用 `${}` 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库、HTTP 接口有出口走不到应答。
+build 的 WARNING 都要处理：必填没填（只查当前显示的字段）、凭证槽没绑、JS 下游误用 `msg.output`、表达式写法、`summary` 超长、JS 没注释、SQL 用 `${}` 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库、HTTP 接口有出口走不到应答、收口节点、连线交叉。
 
 - **默认易读。** 用户给了具体结构就照做，否则：主流程从触发器一路往下一条直线，分支短、尽快在应答或告警结束；一个节点只做一件事；能用现成节点就不用 JS（校验 `ValidateNode`，判断 `IfNode` / `SwitchNode`，改字段 `SetNode`，调接口 `HttpRequestNode`）；不加只透传的节点；不同接口、不同触发器各自一段。
 - **`summary`**：这颗节点在本流程里的职责，**≤8 字**（如「接收请求」「查询设备」），不要照抄目录 `summary`。
 - **参数**：只写要改的键，默认值脚本会补。表达式按字段 `uiComponent` 选语法：`JsonExpressionInput` 整字段 `"={{msg.xxx}}"` 保留类型；`SqlEditor` 值用 `#{}`、`${}` 只用于可信标识；文本及其他用 `{{ }}`。见 [expressions.md](reference/expressions.md)。
 - **取值层级**：触发器字段在 `msg.xxx`；普通节点结果在 `msg.output.xxx`；**`JsFunctionNode` 的返回值就是下游的整个 `msg`**。
 - **JS 节点** `code` 分段并写中文注释：顶部写入参 / 出参，每段 `// --- 段名 ---`。
-- **分支**以不交叉为准：能沿流向干净汇合才共用下游，否则各支路复制一份（另起 key），不复制触发器。失败处理（500 应答、失败告警、失败返回）每个会失败的节点就近各一份：http 宏自动做，手写的失败收尾节点写 `perSource: true`。正常汇合（各支路成功后走同一步）仍共用。改已有流程时不自动拆开已经共用的节点，用户说拆开或线太长时再写 `perSource`。
+- **硬规则：画布上不能有收口节点。** 收口节点指入边多于 1 条的 `WebhookResponseNode`，或入边全是 `Failure` 的节点（失败告警、失败返回）。build 默认把本次新建的收口节点按来源拆开（`perSource`，连同它独占的下游），spec 不用写；只有用户明确要共用一个时才写 `"perSource": false` 或 `errorShared`，并在汇报里说明。改已有流程时不自动拆开，build 报出来后问用户，同意再给旧 id 写 `perSource: true`。
+- **分支**以不交叉为准：正常汇合（各支路成功后走同一步）能沿流向干净接上就共用，否则各支路复制一份（另起 key），不复制触发器。build 排版后按坐标估算连线交叉，超过 `--max-crossings`（默认 0）或比 `--base` 底稿多时报 WARNING，并点名交叉最多的边：按点名的边调整（拆开共用、复制支路、换边的先后），不要靠肉眼判断。每份失败处理尽量只有一颗节点（告警正文直接写在发送节点里），两颗以上的失败链按来源复制后，相邻两份会互相交叉。
 - **出口**：一对节点只连一条边，多个出口接同一下游写 `["a","b","Success,Failure"]`；想让某个出口的分支在左 / 上就把它的边写在前面。
 - **循环允许，但必须有出口**（If / Switch 的另一支、失败出口、次数用尽、超时）。没有就补退出条件，条件不清楚就问用户。
 - **默认不加批注、不写接口文档、不分组。** 用户要求时才加 `comment`（见 comment-node.md）。执行节点约 15 个以上或能清楚分出几块职责时按模块分组，组内节点写 `parent`，分组框只写标题。

@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 /**
- * 保存草稿前检查 flow.json 的边、出口关系和节点图标。
+ * 保存草稿前检查 flow.json 的边、出口关系、节点图标和可读性。
  *
  *   node scripts/check.mjs flow.json [--catalog-dir DIR] [--fetch [--profile NAME]] [--catalog FILE ...] [--fix] [-o out.json]
+ *                          [--baseline draft.json] [--max-crossings N]
+ *
+ * 可读性（只报 WARNING，--fix 不改）：
+ *   收口节点  入边多于 1 条的 WebhookResponseNode，或入边全是 Failure 的节点，列出来源
+ *   连线交叉  按坐标估算正向边的交叉数，超过 --max-crossings（默认 0）或比 --baseline 底稿多时报，点名交叉最多的边
  *
  * 目录来源（可同时用）：
  *   --catalog-dir DIR catalog.mjs / build.mjs 的缓存目录，不写时和它们的默认一致（见 catalog.mjs 文件头，按 --profile 分子目录）。
@@ -16,6 +21,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { CatalogError, catalogDir, catalogFile, fetchBundle, loadNodes } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
+import { crossingWarnings, crossings, mergeWarnings } from './lib/readability.mjs'
 
 const DECORATION_TYPES = new Set(['text', 'comment', 'notes'])
 const ICON_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(svg|png|jpe?g|gif|webp)$/i
@@ -25,13 +31,15 @@ function fail(message, code = 3) {
   process.exit(code)
 }
 
-const USAGE = 'usage: node scripts/check.mjs flow.json [--catalog-dir DIR] [--fetch [--profile NAME]] [--catalog FILE ...] [--fix] [-o out.json]\n'
+const USAGE = 'usage: node scripts/check.mjs flow.json [--catalog-dir DIR] [--fetch [--profile NAME]] [--catalog FILE ...] [--fix] [-o out.json] [--baseline draft.json] [--max-crossings N]\n'
 
 function parseArgs(argv) {
-  const args = { file: null, out: null, fix: false, fetch: false, profile: null, catalogs: [], catalogDir: null }
+  const args = { file: null, out: null, fix: false, fetch: false, profile: null, catalogs: [], catalogDir: null, baseline: null, maxCrossings: 0 }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--fix') args.fix = true
+    else if (arg === '--baseline') args.baseline = argv[++i] ?? ''
+    else if (arg === '--max-crossings') args.maxCrossings = Number(argv[++i])
     else if (arg === '--fetch') args.fetch = true
     else if (arg === '--catalog-dir') args.catalogDir = argv[++i] ?? ''
     else if (arg === '--profile') args.profile = argv[++i]
@@ -46,6 +54,8 @@ function parseArgs(argv) {
   if (args.catalogDir === '') fail('--catalog-dir 后面要跟目录')
   if (args.profile === undefined) fail('--profile 后面要跟配置档名称')
   if (args.out && !args.fix) fail('-o 只和 --fix 一起用')
+  if (args.baseline === '') fail('--baseline 后面要跟底稿画布路径')
+  if (!Number.isInteger(args.maxCrossings) || args.maxCrossings < 0) fail('--max-crossings 要写非负整数')
   args.catalogDir = catalogDir(args.catalogDir, args.profile)
   return args
 }
@@ -62,6 +72,22 @@ function readJson(file, what) {
   } catch (error) {
     fail(`${what} ${file} 不是合法 JSON: ${error.message}`)
   }
+}
+
+/** 底稿可以是画布，也可以是 get-draft 的整份响应（workflowJson 为对象或字符串）。 */
+function readCanvas(file) {
+  let canvas = readJson(file, '底稿')
+  if (canvas?.ok !== undefined && 'data' in canvas) canvas = canvas.data
+  if (canvas?.workflowJson !== undefined) canvas = canvas.workflowJson
+  if (typeof canvas === 'string') {
+    try {
+      canvas = JSON.parse(canvas)
+    } catch (error) {
+      fail(`底稿 ${file} 的 workflowJson 不是合法 JSON: ${error.message}`)
+    }
+  }
+  if (!Array.isArray(canvas?.nodes)) fail(`底稿 ${file} 里没有画布 nodes 数组`)
+  return canvas
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +399,11 @@ async function main() {
   const report = createReport()
   checkEdges(flow, byId, catalog, report, args.fix)
   checkNodes(execNodes, catalog, report, args.fix)
+  const baseline = args.baseline ? crossings(readCanvas(args.baseline)) : null
+  for (const { where, message } of [
+    ...mergeWarnings(flow),
+    ...crossingWarnings(flow, { maxCrossings: args.maxCrossings, baseline }),
+  ]) report.warn(where, message)
 
   const open = report.items.filter(item => !item.fixed)
   const fixed = report.items.filter(item => item.fixed)

@@ -55,7 +55,11 @@
 
 ### 分支：必要时复制配置相同的节点
 
-画布清晰优先于「少画一个节点」。两条支路都要做同一件事，但共用一个节点会让边斜穿、交叉或绕行时，每条支路各放一份（新 id，`name` / `parameters` / `credentials` 相同，`summary` 可写成「成功返回」「失败返回」）。线性流程、或支路沿流向正前方能干净接到同一个节点时仍共用。失败处理（500 应答、失败告警、失败返回）每个会失败的节点就近各一份：http 宏自动做，手写的失败收尾节点写 `perSource: true`。正常汇合（各支路成功后走同一步）仍共用。**不要复制触发器**。改已有流程时不自动拆开已经共用的节点，用户说拆开或线太长时再写 `perSource`。
+画布清晰优先于「少画一个节点」。
+
+**硬规则：画布上不应存在收口节点。** 收口节点 = 入边多于 1 条的 `WebhookResponseNode`，或入边全部只带 `Failure` 出口的节点。多颗节点的 Failure 要收口时，由 build 按来源克隆（本次新建的收口节点默认 `perSource`，含独占下游），或各支路复制一份（新 id，`name` / `parameters` / `credentials` 相同）。用户明确要共用时写 `"perSource": false`（http 宏写 `errorShared`），build / check 仍报 WARNING，汇报里说明。改已有流程时不自动拆开已经共用的节点，报出来后问用户。
+
+**交叉可量化。** 正常汇合（各支路成功后走同一步）可以共用，是否斜穿看交叉数：build 排版后、check 都按坐标估算正向连线的交叉，超过 `--max-crossings`（默认 0）或比底稿多时报 WARNING 并点名交叉最多的边。每份失败处理尽量一颗节点；两颗以上的失败链按来源复制后，相邻两份会交叉。**不要复制触发器**。
 
 ## 边
 
@@ -144,9 +148,8 @@ MCP 自定义出口（源节点 `data.relations` 与边上都要同一份）：
     "parameters": {
       "groupLabel": "查询",
       "groupColor": "#2f8a9a",
-      "groupOpacity": 0.02,
-      "groupBorderColor": "#5c548e",
-      "groupTextColor": "#5c548e"
+      "groupBorderColor": "#2f8a9a",
+      "groupTextColor": "#2f8a9a"
     }
   }
 }
@@ -155,7 +158,7 @@ MCP 自定义出口（源节点 `data.relations` 与边上都要同一份）：
 - `position` / `style` 宽高和组内子节点的相对坐标由排版脚本算（留白左右 48、上 84、下 48）。标题在框内，框的最上沿就是框 `y`。
 - 不写 `bundleName` / `bundleVersion`，**不出现在任何 `edges` 里**；边照常连组内业务节点，可以跨框。不要去 `bundle nodes` 里找 `GroupNode`。
 - 组内每个执行节点都写 `parentNode`（+ `extent: "parent"`），漏一个就漂在框外。
-- `groupLabel` / `summary` 用这个模块的短名。spec 不写颜色和边框。脚本按分组出现的顺序轮换色对，背景和边框不是同一个色，`groupTextColor` 与边框色相同，背景透明度 `0.02`。去掉梅子、胭脂、杏橙。不写 `groupBorderStyle` / `groupBorderWidth` / `groupLabelBorderColor` / `groupRadius`，边框样式、宽度和名称边框走系统默认。已有草稿里的分组样式不要改，新建的分组避开已经用过的背景色。一层即可，不要嵌套分组，除非用户明确要求。
+- `groupLabel` / `summary` 用这个模块的短名。spec 不写颜色和边框。脚本按分组出现的顺序轮换色相（海青、暮紫、丁香、琥珀），背景、边框和名称同色。去掉梅子、胭脂、杏橙。不写 `groupOpacity` / `groupBorderStyle` / `groupBorderWidth` / `groupLabelBorderColor` / `groupRadius`，透明度和边框样式走系统默认。已有草稿里的分组样式不要改，新建的分组避开已经用过的颜色。一层即可，不要嵌套分组，除非用户明确要求。
 
 ## 校验顺序
 
@@ -176,6 +179,7 @@ MCP 自定义出口（源节点 `data.relations` 与边上都要同一份）：
 
 ```bash
 node <skill 目录>/scripts/check.mjs ./flow.json [--catalog-dir DIR] [--fetch [--profile NAME]] [--catalog FILE ...] [--fix] [-o out.json]
+                                     [--baseline draft.json] [--max-crossings N]
 ```
 
 | 项 | 说明 |
@@ -183,7 +187,9 @@ node <skill 目录>/scripts/check.mjs ./flow.json [--catalog-dir DIR] [--fetch [
 | 目录 | 默认读 `catalog.mjs` 的缓存（同一个 `--profile` 同一份，`--catalog-dir` 可改），每个包只取和画布 `bundleVersion` 一致的那份；`--fetch` 把还缺的按画布版本拉下来。缓存不存在又没 `--fetch` 时只查结构、格式和同类一致性。平时由 `ship.mjs` 调用 |
 | 边 | 同一对 `source` + `target` 只能一条；`id` = `{source}_{target}`；`data.relations` 是非空数组；出口 `name` 不重复、在目录里存在；每个出口有 `name` 和 `label`；边自身 `label` 为空 |
 | 图标 | 执行节点必须有 `data.icon`，是图标文件名；和目录里这个节点类型的 `icon` 一致；同一类型的节点图标相同。`label` 与目录不同、`isTrigger` 不对也会报 |
-| `--fix` | 合并重复边、改正边 `id`、从目录补出口 `label`、图标、`isTrigger`，清空边自身 `label`。不动 `description`。目录里没有的出口名不改，仍报 ERROR |
+| 收口节点 | WARNING：入边多于 1 条的 `WebhookResponseNode`，或入边全是 `Failure` 的节点，列出来源 |
+| 连线交叉 | WARNING：执行节点按绝对坐标取锚点连直线（`TB` 底边中点到顶边中点，`LR` 右边中点到左边中点），只数正向边、不共端点的交叉；超过 `--max-crossings`（默认 0）或比 `--baseline` 底稿（画布或 `get-draft` 整份响应）多时报，点名交叉最多的 3 条边。坐标没排过时跳过 |
+| `--fix` | 合并重复边、改正边 `id`、从目录补出口 `label`、图标、`isTrigger`，清空边自身 `label`。不动 `description`。目录里没有的出口名不改，仍报 ERROR。收口和交叉不在修复范围 |
 | 退出码 | 0 没有 ERROR（可能有 WARNING）；1 还有 ERROR；3 文件、参数或拉目录失败 |
 
 合并了重复边之后结构变了，再跑一次排版脚本。目录里两个类型共用一个图标是正常的（如 Webhook 触发器和 Webhook 应答都用 `webhook.svg`）。

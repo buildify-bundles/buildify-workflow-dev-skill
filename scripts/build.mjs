@@ -3,7 +3,7 @@
  * 按一份简表（spec）生成画布 flow.json，字段从目录缓存里补齐，最后调用 layout.mjs 排版。
  *
  *   node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch [--profile NAME]]
- *                          [--no-defaults] [--no-layout]
+ *                          [--no-defaults] [--no-layout] [--max-crossings N]
  *
  * spec 只写业务内容：
  *   {
@@ -14,7 +14,7 @@
  *         "parameters": { "triggerType": "daily", "triggerHours": 8 } },
  *       { "key": "send", "bundle": "buildify/dingtalk-bot", "name": "SendMarkdownMsgNode", "summary": "发送日报",
  *         "credentials": { "credentialsId": { "type": "DingTalkBotCredentials", "name": "test-prod" } } },
- *       { "key": "alarm", "perSource": true, ... },            // 2 条以上入边时，除第一条外各克隆一份，并复制只有它能走到的下游
+ *       { "key": "alarm", "perSource": false, ... },           // 收口节点默认按来源克隆（见下）；写 false 才保持共用
  *       { "key": "g1", "group": "查询" },                       // 分组框；组内节点写 "parent": "g1"
  *       { "key": "doc", "comment": "**接口说明**：…", "width": 480 }  // 批注，只在用户要求时加
  *     ],
@@ -35,22 +35,26 @@
  *       "auth": "none",                                       // 可选 httpBasic / apiKey / jwtAuth，凭证写在节点 credentials
  *       "cors": { "allowedOrigins": "https://a.com" },        // 可选；不写 = 关闭跨域
  *       "onError": false,                                     // 可选；默认每个还空着 Failure 的节点就近接一份相同的 500 应答，可写正文对象，false 关掉
- *       "errorShared": true,                                  // 可选；整条接口共用一个 500 应答（线会拉到主链尽头）
+ *       "errorShared": true,                                  // 可选；整条接口共用一个 500 应答（线会拉到主链尽头，报收口 WARNING）
  *       "parameters": { "timeout": 30000 } } }                // 可选，触发器的其他参数
  *   method 只写一个（GET 和 POST 各一个宏）；默认 responseMode=WebhookNode、CORS 关闭。确实没有入参写 "validate": []。
  *   边从宏 key 出发（默认出口）时自动接在校验通过之后；宏生成的节点 key 是 <key>.validate、<key>.invalid、<key>.error。
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
- * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（背景和边框错开，名称色与边框相同，背景透明度 0.02，去掉红色系；不写边框样式、宽度和名称边框）、多段粗略原点、
+ * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（背景、边框和名称同色，去掉红色系；不写透明度、边框样式、宽度和名称边框）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
- * HTTP 接口有出口走不到 Webhook 响应（调用方会挂到超时）。
+ * HTTP 接口有出口走不到 Webhook 响应（调用方会挂到超时）、收口节点、连线交叉（排版后按坐标估算）。
+ *
+ * 收口节点 = 入边多于 1 条的 WebhookResponseNode，或入边全是 Failure 的节点。本次新建的收口节点默认按 perSource 拆开：
+ * 除第一条入边外各克隆一份，并复制只有它能走到的下游。spec 写 "perSource": false 时保持共用并报 WARNING。
+ * 连线交叉超过 --max-crossings（默认 0）时报 WARNING 并点名交叉最多的边；用 --base 时还和底稿比，变多就报。
  *
  * --base 在已有画布上改：
  *   - 只改参数 / summary / credentials：`{ "id": "n-旧id", "parameters": {…} }`（不写 name，或 name+bundle 与画布相同）→ 旧 id 不变，parameters 按键合并。
- *   - `{ "id": "n-旧id", "perSource": true }`：这颗节点有多条入边时，除第一条外各克隆一份（含独占下游）。不自动拆开，要用户要求才写。
+ *   - `{ "id": "n-旧id", "perSource": true }`：这颗节点有多条入边时，除第一条外各克隆一份（含独占下游）。已有节点不自动拆开，只报收口 WARNING，用户同意后再写。
  *   - 类型不变却 remove 后再用新 key 建同类型节点：ERROR，不写文件。把旧 id 写到节点上原地改。
  *     删掉一颗又在同一次 spec 里新建另一颗同类型，同样 ERROR，分成两次。
  *   - 切换节点类型：`{ "id": "n-旧id", "bundle": "…", "name": "新类型", "parameters": {…} }`（name 或包名与画布不同）→
@@ -70,9 +74,10 @@ import {
   parameterNames, pickCachedVersion, profilesWithCache, readJsonFile, unwrap,
 } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
+import { crossingWarnings, crossings, mergeNodes, mergeWarnings } from './lib/readability.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const USAGE = 'usage: node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch [--profile NAME]] [--no-defaults] [--no-layout]\n'
+const USAGE = 'usage: node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch [--profile NAME]] [--no-defaults] [--no-layout] [--max-crossings N]\n'
 const DECORATION_TYPES = new Set(['text', 'comment', 'notes'])
 const SEGMENT_GAP = 1000
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -83,7 +88,7 @@ function fail(message, code = 3) {
 }
 
 function parseArgs(argv) {
-  const args = { spec: null, out: null, base: null, dir: null, fetch: false, profile: null, defaults: true, layout: true }
+  const args = { spec: null, out: null, base: null, dir: null, fetch: false, profile: null, defaults: true, layout: true, maxCrossings: 0 }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     const value = () => {
@@ -98,7 +103,10 @@ function parseArgs(argv) {
     else if (arg === '--profile') args.profile = value()
     else if (arg === '--no-defaults') args.defaults = false
     else if (arg === '--no-layout') args.layout = false
-    else if (arg === '-h' || arg === '--help') printHelp(import.meta.url)
+    else if (arg === '--max-crossings') {
+      args.maxCrossings = Number(value())
+      if (!Number.isInteger(args.maxCrossings) || args.maxCrossings < 0) fail('--max-crossings 要写非负整数')
+    } else if (arg === '-h' || arg === '--help') printHelp(import.meta.url)
     else if (!args.spec) args.spec = arg
     else fail(`多余的参数: ${arg}`)
   }
@@ -291,6 +299,7 @@ function expandMacros(spec, report) {
           options: { responseStatusCode: 500 },
         },
         parent: item.parent,
+        ...(http.errorShared === true ? { perSource: false } : {}),
       })
       types.add(`${splitBundle(bundle).bundleName}\0WebhookResponseNode`)
       errorTargets.push({ trigger: item.key, target: errorKey, shared: http.errorShared === true })
@@ -557,20 +566,39 @@ function addClonedEdge(flow, edgeById, sourceId, targetId, data) {
   edgeById.set(id, created)
 }
 
+function specNodeId(item, keyToId, byId) {
+  const ref = item.key ?? item.id
+  const id = (ref && keyToId.get(ref)) || (item.id && byId.has(item.id) ? item.id : null)
+  return id && byId.has(id) ? id : null
+}
+
+/** 本次新建、spec 没写 "perSource": false 的收口节点，默认按来源拆开。 */
+function autoPerSource(flow, byId, spec, keyToId, baseIds) {
+  const keep = new Set()
+  for (const item of spec.nodes ?? []) {
+    if (!isObject(item) || item.perSource !== false) continue
+    const id = specNodeId(item, keyToId, byId)
+    if (id) keep.add(id)
+  }
+  return mergeNodes(flow).map(({ node }) => node.id).filter(id => !baseIds.has(id) && !keep.has(id))
+}
+
 /**
  * perSource：除第一条入边外，每条入边各克隆一份这颗节点，并复制只有这条链能走到的下游。
  * 外面还有别的入边的下游不复制，克隆连到原来的节点。克隆的分组跟着这条入边的来源。
  */
-function expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order) {
+function expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order, autoIds = []) {
   const keyOf = new Map()
   for (const [key, id] of rows) if (!keyOf.has(id)) keyOf.set(id, key)
   const jobs = []
   for (const item of spec.nodes ?? []) {
     if (!isObject(item) || item.perSource !== true) continue
-    const ref = item.key ?? item.id
-    const id = (ref && keyToId.get(ref)) || (item.id && byId.has(item.id) ? item.id : null)
-    if (!id || !byId.has(id)) continue
+    const id = specNodeId(item, keyToId, byId)
+    if (!id) continue
     jobs.push({ id, key: item.key || item.id || id })
+  }
+  for (const id of autoIds) {
+    if (!jobs.some(job => job.id === id)) jobs.push({ id, key: keyOf.get(id) ?? id })
   }
   for (const job of jobs) {
     const root = byId.get(job.id)
@@ -746,27 +774,20 @@ function buildExecData(spec, lookup, report, useDefaults) {
 }
 
 /**
- * 背景和边框错开。去掉梅子、胭脂、杏橙，避免看成失败。
- * 名称色与边框相同；边框样式、宽度和名称边框不写，走系统默认。
+ * 背景、边框和名称同色。去掉梅子、胭脂、杏橙，避免看成失败。
+ * 透明度、边框样式、宽度和名称边框不写，走系统默认。
  */
-const GROUP_PAIRS = [
-  { fill: '#2f8a9a', border: '#5c548e' },
-  { fill: '#8a64b0', border: '#2f8a9a' },
-  { fill: '#c4923a', border: '#8a64b0' },
-  { fill: '#5c548e', border: '#c4923a' },
-]
-const GROUP_FILLS = new Set(GROUP_PAIRS.map(pair => pair.fill))
-const GROUP_OPACITY = 0.02
+const GROUP_TONES = ['#2f8a9a', '#5c548e', '#8a64b0', '#c4923a']
 
-function nextGroupPair(state) {
-  const free = GROUP_PAIRS.find(pair => !state.used.has(pair.fill))
-  const pair = free ?? GROUP_PAIRS[state.extra % GROUP_PAIRS.length]
-  if (free) state.used.add(pair.fill)
+function nextGroupTone(state) {
+  const free = GROUP_TONES.find(color => !state.used.has(color))
+  const color = free ?? GROUP_TONES[state.extra % GROUP_TONES.length]
+  if (free) state.used.add(color)
   else state.extra += 1
-  return pair
+  return color
 }
 
-function groupNode(spec, id, pair) {
+function groupNode(spec, id, color) {
   const label = String(spec.group)
   return {
     id,
@@ -780,10 +801,9 @@ function groupNode(spec, id, pair) {
       isLayoutNode: true,
       parameters: {
         groupLabel: label,
-        groupColor: pair.fill,
-        groupOpacity: GROUP_OPACITY,
-        groupBorderColor: pair.border,
-        groupTextColor: pair.border,
+        groupColor: color,
+        groupBorderColor: color,
+        groupTextColor: color,
       },
     },
   }
@@ -964,6 +984,7 @@ async function main() {
   const spec = readJsonFile(args.spec, 'spec')
   if (!Array.isArray(spec?.nodes)) fail('spec 顶层要有 nodes 数组')
   const base = args.base ? readCanvas(args.base) : null
+  args.baseline = base ? crossings(base) : null
   const flow = base ?? { nodes: [], edges: [] }
   const baseIds = new Set(flow.nodes.map(node => node.id))
   const report = createReport()
@@ -1017,12 +1038,16 @@ async function main() {
   const rows = []
   const pendingParents = []
   const switched = []
-  const usedGroupFills = {
+  const usedGroupTones = {
     used: new Set(
       flow.nodes
         .filter(node => node.type === 'group')
-        .map(node => String(node.data?.parameters?.groupColor ?? '').toLowerCase())
-        .filter(color => GROUP_FILLS.has(color)),
+        .flatMap(node => {
+          const params = node.data?.parameters ?? {}
+          return [params.groupColor, params.groupBorderColor]
+            .map(value => String(value ?? '').toLowerCase())
+            .filter(color => GROUP_TONES.includes(color))
+        }),
     ),
     extra: 0,
   }
@@ -1089,7 +1114,7 @@ async function main() {
     }
     const id = item.id && !taken.has(item.id) ? (taken.add(item.id), item.id) : newId()
     let node
-    if (item.group !== undefined) node = groupNode(item, id, nextGroupPair(usedGroupFills))
+    if (item.group !== undefined) node = groupNode(item, id, nextGroupTone(usedGroupTones))
     else if (item.comment !== undefined) node = commentNode(item, id)
     else if (item.name) {
       const { bundleName } = splitBundle(item.bundle)
@@ -1208,8 +1233,10 @@ async function main() {
       for (let i = rows.length - 1; i >= 0; i--) if (unused.has(rows[i][1])) rows.splice(i, 1)
       for (let i = order.length - 1; i >= 0; i--) if (unused.has(order[i])) order.splice(i, 1)
     }
-    expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order)
+    const autoIds = autoPerSource(flow, byId, spec, keyToId, baseIds)
+    expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order, autoIds)
     lintUnanswered(flow, byId, lookup, report)
+    for (const { where, message } of mergeWarnings(flow)) report.warn(where, message)
   }
   lintWrites(flow, report)
 
@@ -1245,6 +1272,10 @@ function finish(report, result, args) {
       execFileSync(process.execPath, [join(HERE, 'layout.mjs'), args.out], { stdio: 'inherit' })
     } catch (error) {
       process.exit(error.status ?? 3)
+    }
+    const laid = readJsonFile(args.out, '画布')
+    for (const { where, message } of crossingWarnings(laid, { maxCrossings: args.maxCrossings, baseline: args.baseline })) {
+      process.stdout.write(`WARNING ${where}: ${message}\n`)
     }
   }
 }
