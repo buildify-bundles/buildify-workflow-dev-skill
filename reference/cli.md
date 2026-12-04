@@ -61,8 +61,6 @@ buildify --json config profiles
 | `bundle nodes -b NAME [-V ver]` | 节点目录（含 `icon` / `label` / `isTrigger` / `bundleVersion`，不含参数默认值）。目录 `summary` 是类型通用简述，不要当画布文案 |
 | `bundle schema -b NAME -n A,B,C [-V ver]` | 一次取回多个节点的表单（`properties.defaultValue` + `properties.properties[]`，字段带 **`uiComponent`**、`required`、`displayOptions`）和出口（`relations[]`）。有一个名字不存在整次失败 |
 | `bundle node-properties` / `node-relations -b NAME -n NodeName [-V ver]` | 单个节点的表单 / 出口，`bundle schema` 的旧拆分写法 |
-
-上面几条不要手调：用 `node <skill 目录>/scripts/catalog.mjs fetch -b NAME -n A,B [-V ver]`，它用 `bundle schema` 一次拉齐、存缓存并打印摘要。`-V` 是 `--bundle-version`，省略时取最新版。
 | `bundle doc -b NAME [--node NodeName]` | 使用说明 Markdown。用 `catalog.mjs doc -b NAME --node NodeName` 代替：整份每版本拉一次缓存一天，只打印那一节（约 2KB）；不要把整份（单个包可达 170KB）读进对话 |
 | `bundle cred-types / cred-properties` | 凭证类型与表单，创建凭证前用 |
 | `project list / create / get` | 项目 |
@@ -93,6 +91,8 @@ buildify --json config profiles
 | `workflow deployment -p ID -w WF -d deploy_…` | 一次部署的状态。`--wait` 已在 CLI 内轮询，Agent 不要再循环调。`assign-workers` 返回了 `deploymentId` 且用户要看结果时，调一次即可 |
 | `workflow versions -p ID -w WF [--page N] [--page-size N]` | 历史版本，新的在前，含草稿（`isDraft`）和仍绑在服务器上的版本（`isRunning`）。权限 `project:workflow:view_version` |
 | `workflow get-version -p ID -w WF --version-id v-…` | 某一版的画布 `workflowJson`。只读，没有草稿锁的 `version`。要恢复成草稿先问用户，再走正常的 save-draft |
+
+`bundle list` / `nodes` / `schema` / `node-properties` / `node-relations` 不要手调：用 `node <skill 目录>/scripts/catalog.mjs find` / `fetch -b NAME -n A,B [-V ver]`，它用 `bundle schema` 一次拉齐、存缓存并打印摘要。`-V` 是 `--bundle-version`，省略时取最新版。
 
 `-p` / `-w` 传 public id（`p-…` / `w-…`），不要传中文名称。
 

@@ -36,7 +36,7 @@ Markdown 便签，**不执行、不连线**。权威正文是 `parameters.commen
 | `commentBackgroundOpacity` | `0`–`1`，默认 `0` |
 | `commentBorderWidth` | 默认 `1.5`。合法 `0`–`8`，按 0.5 取整；`0` 不显示边框。编排时显式写上 |
 
-背景常用：`ink`（默认，`#4a535c`）、`sand`、`sky`、`ghost`（无底色）、`transparent`（无底色）。边框宽度默认 `1.5`。不要写已废弃的 `paper` / `frost` / `lemon`。
+背景常用：`ink`（默认，`#4a535c`）、`sand`、`sky`、`ghost`（无底色）、`transparent`（无底色）。不要写已废弃的 `paper` / `frost` / `lemon`。
 
 ## commentMarkdown 能写什么
 

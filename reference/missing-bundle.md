@@ -4,16 +4,16 @@
 
 ## 判定
 
-- `bundle list`（可加 `-k` 关键词，换两三个同义词再查）里没有能覆盖需求的软件包 → **缺软件包**；
-- 包在，但 `bundle nodes` 展平结果里没有要用的节点类型 → **缺节点**。
+- `catalog.mjs find 关键词,同义词`（一次给齐两三个同义词）没有能覆盖需求的软件包 → **缺软件包**；
+- 包在，但 `catalog.mjs fetch -b 包` 的节点列表里没有要用的节点类型 → **缺节点**。
 
-包在、只是缺某个接口的专用节点时，先看同包有没有通用调用节点（类名以 `ApiCall` 结尾，或 `bundle doc` 里有「通用调用」）。有就用它，按厂商官方文档和 `bundle doc` 填 `method` / `path` / `query` / `headers` / `body`，这不算臆造，也不用新开发。
+包在、只是缺某个接口的专用节点时，先看同包有没有通用调用节点（类名以 `ApiCall` 结尾，或 `catalog.mjs doc -b 包` 里有「通用调用」）。有就用它，按厂商官方文档和 `catalog.mjs doc -b 包 --node 节点` 填 `method` / `path` / `query` / `headers` / `body`，这不算臆造，也不用新开发。
 
 确实没有时**立刻停止**编 JSON / validate / 试跑 / 发布，按下面走。用户确认之前不装 skill、不写 Bundle 代码、不建包。
 
 ## 验签回调
 
-先看 `WebhookTriggerNode` 的 `authType` 能不能覆盖（`none` / `httpBasic` / `apiKey` / `jwtAuth`）。对得上就用它，不要到这里来。只有按原始报文验签、对不上这些方式时（微信支付、支付宝、Stripe 等），`bundle nodes` 里又没有该渠道自己的触发器，才是缺这个触发器。通用 `…ApiCall` 不能代替。
+先看 `WebhookTriggerNode` 的 `authType` 能不能覆盖（`none` / `httpBasic` / `apiKey` / `jwtAuth`）。对得上就用它，不要到这里来。只有按原始报文验签、对不上这些方式时（微信支付、支付宝、Stripe 等），`catalog.mjs fetch` 的节点列表里又没有该渠道自己的触发器，才是缺这个触发器。通用 `…ApiCall` 不能代替。
 
 方案里的节点必须是触发器。交给 bundle-dev 时写明：
 
@@ -154,6 +154,6 @@
    - bundle-dev「新建软件包」要确认的完整名、显示名、简介、可见性已在第 2 步确认过，直接用「编排待续」里的值建命名空间和包，**不要再问一遍**。
    - 用户提供了图片时按 bundle-dev「命名与图标」上传：节点图标放 `icons/` 后 `bundle icon upload`，封面用 `bundle create --icon`。
    - 仍要问用户的只有：缺发布密钥（`buildify-publish-cli` 密钥，照 bundle-dev 的模板）；`key test` 的工作空间不是当前编排的工作空间；`namespace create` 返回 409（命名空间被别的工作空间占用，只问换成什么名，并同步改 `bundle.json`）；`bundle create` 返回 409（同名包已存在，问是用这个包还是换名）。
-3. **发布成功后回到步骤 4。** `buildify --json bundle list -k <关键词>` 确认新包可见，再 `node <本 skill 目录>/scripts/catalog.mjs fetch -b <包名> -n <节点,…> --refresh` 取真实的 `bundleVersion`、`icon`、表单和 relations（`--refresh` 跳过 1 小时内记下的旧「最新版本」和发布前的旧缓存）。不要用 Bundle 源码里的值代替 CLI 返回。
+3. **发布成功后回到步骤 4。** `node <本 skill 目录>/scripts/catalog.mjs find <关键词>` 确认新包可见，再 `node <本 skill 目录>/scripts/catalog.mjs fetch -b <包名> -n <节点,…> --refresh` 取真实的 `bundleVersion`、`icon`、表单和 relations（`--refresh` 跳过 1 小时内记下的旧「最新版本」和发布前的旧缓存）。不要用 Bundle 源码里的值代替 CLI 返回。
 4. **看不到新包时不要编 JSON。** 先确认发布密钥和 buildify-cli 密钥是同一个工作空间（对比两边 `key test` 的工作空间），再告诉用户已发布的 `bundleName` 和版本，请他在控制台确认这个包对当前工作区可用，确认后重查。
 5. **接着编排。** 「编排待续」里已确认的项不再问；新节点有凭证槽时照 [credentials.md](credentials.md) 三选一，然后照常走步骤 5–10。发布汇报里加「新增 Bundle」一节（见 [report.md](report.md)）。

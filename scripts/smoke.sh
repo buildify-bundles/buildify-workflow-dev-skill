@@ -45,7 +45,7 @@ if (!group?.style?.width) fail('分组框没有排版尺寸')
 const params = group.data.parameters
 const borderKeys = ['groupLabel', 'groupColor', 'groupBorderStyle', 'groupBorderWidth', 'groupBorderColor', 'groupLabelBorderColor', 'groupTextColor']
 if (JSON.stringify(Object.keys(params)) !== JSON.stringify(borderKeys)) fail(`分组 parameters 键应为 ${borderKeys.join(', ')}，现在是 ${Object.keys(params).join(', ')}`)
-if (params.groupBorderStyle !== 'solid' || params.groupBorderWidth !== 2) fail('分组边框应为 2px 实线')
+if (params.groupBorderStyle !== 'solid' || params.groupBorderWidth !== 1.5) fail('分组边框应为 1.5px 实线')
 if (params.groupColor !== '#2f8a9a' || 'groupOpacity' in params) fail('第一个分组应为海青，且不写填充透明度')
 if (params.groupBorderColor !== '#2f8a9a' || params.groupLabelBorderColor !== '#2f8a9a' || params.groupTextColor !== '#2f8a9a') fail('分组框、名称边框和文字颜色应一致')
 if (exec.filter(node => node.parentNode === group.id).length !== 6) fail('分组里应有 6 个节点')
