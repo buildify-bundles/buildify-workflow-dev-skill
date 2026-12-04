@@ -143,7 +143,10 @@ MCP 自定义出口（源节点 `data.relations` 与边上都要同一份）：
     "name": "GroupNode", "label": "group", "summary": "查询", "isLayoutNode": true,
     "parameters": {
       "groupLabel": "查询",
-      "groupColor": "#2f8a9a"
+      "groupColor": "#2f8a9a",
+      "groupOpacity": 0.02,
+      "groupBorderColor": "#5c548e",
+      "groupTextColor": "#5c548e"
     }
   }
 }
@@ -152,7 +155,7 @@ MCP 自定义出口（源节点 `data.relations` 与边上都要同一份）：
 - `position` / `style` 宽高和组内子节点的相对坐标由排版脚本算（留白左右 48、上 84、下 48）。标题在框内，框的最上沿就是框 `y`。
 - 不写 `bundleName` / `bundleVersion`，**不出现在任何 `edges` 里**；边照常连组内业务节点，可以跨框。不要去 `bundle nodes` 里找 `GroupNode`。
 - 组内每个执行节点都写 `parentNode`（+ `extent: "parent"`），漏一个就漂在框外。
-- `groupLabel` / `summary` 用这个模块的短名。spec 不写颜色和边框。脚本按分组出现的顺序轮换填充色相（海青、暮紫、丁香、梅子、胭脂、杏橙、琥珀）；不写 `groupBorder*` / `groupLabelBorderColor` / `groupTextColor` / `groupOpacity` / `groupRadius`，边框、名称边框和填充透明度走系统默认，之后在外观里改过才会记下来。已有草稿里的分组样式不要改，新建的分组避开已经用过的颜色。一层即可，不要嵌套分组，除非用户明确要求。
+- `groupLabel` / `summary` 用这个模块的短名。spec 不写颜色和边框。脚本按分组出现的顺序轮换色对，背景和边框不是同一个色，`groupTextColor` 与边框色相同，背景透明度 `0.02`。去掉梅子、胭脂、杏橙。不写 `groupBorderStyle` / `groupBorderWidth` / `groupLabelBorderColor` / `groupRadius`，边框样式、宽度和名称边框走系统默认。已有草稿里的分组样式不要改，新建的分组避开已经用过的背景色。一层即可，不要嵌套分组，除非用户明确要求。
 
 ## 校验顺序
 

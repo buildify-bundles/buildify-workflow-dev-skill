@@ -43,10 +43,12 @@ if (!flow.edges.every(edge => edge.data.relations.every(rel => rel.name && rel.l
 const group = flow.nodes.find(node => node.type === 'group')
 if (!group?.style?.width) fail('分组框没有排版尺寸')
 const params = group.data.parameters
-const groupKeys = ['groupLabel', 'groupColor']
+const groupKeys = ['groupLabel', 'groupColor', 'groupOpacity', 'groupBorderColor', 'groupTextColor']
 if (JSON.stringify(Object.keys(params)) !== JSON.stringify(groupKeys)) fail(`分组 parameters 键应为 ${groupKeys.join(', ')}，现在是 ${Object.keys(params).join(', ')}`)
-if (params.groupColor !== '#2f8a9a') fail('第一个分组应为海青')
-for (const key of ['groupBorderStyle', 'groupBorderWidth', 'groupBorderColor', 'groupLabelBorderColor', 'groupTextColor', 'groupOpacity', 'groupRadius']) {
+if (params.groupColor !== '#2f8a9a' || params.groupOpacity !== 0.02) fail('第一个分组应为海青底、透明度 0.02')
+if (params.groupBorderColor !== '#5c548e' || params.groupTextColor !== params.groupBorderColor) fail('第一个分组应为暮紫框，名称色与边框相同')
+if (params.groupColor === params.groupBorderColor) fail('背景和边框不应同色')
+for (const key of ['groupBorderStyle', 'groupBorderWidth', 'groupLabelBorderColor', 'groupRadius']) {
   if (key in params) fail(`分组不应写入默认样式字段 ${key}`)
 }
 if (exec.filter(node => node.parentNode === group.id).length !== 6) fail('分组里应有 6 个节点')

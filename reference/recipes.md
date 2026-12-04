@@ -15,7 +15,7 @@ spec 规则：
 - 节点：`key`（spec 内引用）、`bundle`（可写 `包名@版本`）、`name`、`summary`（≤8 字）、`parameters`（只写要改的键，默认值脚本补）、`credentials`、`parent`（分组 key）、`disabled`。
 - 边：`["from", "to"]` 默认出口 `Success`；`["from", "to", "Failure"]`；多个出口接同一下游写 `"Success,Failure"`；要改出口说明用对象 `{ "from", "to", "out", "description": { "Failure": "…" } }`。
 - 分组框 `{ "key", "group": "模块名" }`；批注 `{ "key", "comment": "正文", "width": 480 }`（只在用户要求时加）。
-- 不写 id、坐标、图标、label、出口对象，脚本都会补。分组只写 `group` 标题；脚本按出现顺序给每个分组换一种填充色。不写边框、名称边框和填充透明度，用系统默认。
+- 不写 id、坐标、图标、label、出口对象，脚本都会补。分组只写 `group` 标题；脚本按出现顺序换色对：背景和边框不同色，名称色与边框相同，背景透明度 0.02，不用红色系。不写边框样式、宽度和名称边框，用系统默认。
 
 ## 1. 定时 → 拉取 → 推送，失败告警
 

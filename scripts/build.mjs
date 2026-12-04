@@ -42,7 +42,7 @@
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
- * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（按出现顺序换色，只写填充色；边框与名称边框走系统默认，不写填充透明度）、多段粗略原点、
+ * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（背景和边框错开，名称色与边框相同，背景透明度 0.02，去掉红色系；不写边框样式、宽度和名称边框）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
@@ -745,21 +745,28 @@ function buildExecData(spec, lookup, report, useDefaults) {
   return data
 }
 
-/** 与控制台分组色板里非白色一致，躲开连线用的灰、绿、蓝、红。 */
-const GROUP_TONES = ['#2f8a9a', '#5c548e', '#8a64b0', '#8a5070', '#c47a8a', '#d4896a', '#c4923a']
+/**
+ * 背景和边框错开。去掉梅子、胭脂、杏橙，避免看成失败。
+ * 名称色与边框相同；边框样式、宽度和名称边框不写，走系统默认。
+ */
+const GROUP_PAIRS = [
+  { fill: '#2f8a9a', border: '#5c548e' },
+  { fill: '#8a64b0', border: '#2f8a9a' },
+  { fill: '#c4923a', border: '#8a64b0' },
+  { fill: '#5c548e', border: '#c4923a' },
+]
+const GROUP_FILLS = new Set(GROUP_PAIRS.map(pair => pair.fill))
+const GROUP_OPACITY = 0.02
 
-function nextGroupTone(state) {
-  const free = GROUP_TONES.find(color => !state.used.has(color))
-  if (free) {
-    state.used.add(free)
-    return free
-  }
-  const color = GROUP_TONES[state.extra % GROUP_TONES.length]
-  state.extra += 1
-  return color
+function nextGroupPair(state) {
+  const free = GROUP_PAIRS.find(pair => !state.used.has(pair.fill))
+  const pair = free ?? GROUP_PAIRS[state.extra % GROUP_PAIRS.length]
+  if (free) state.used.add(pair.fill)
+  else state.extra += 1
+  return pair
 }
 
-function groupNode(spec, id, color) {
+function groupNode(spec, id, pair) {
   const label = String(spec.group)
   return {
     id,
@@ -773,7 +780,10 @@ function groupNode(spec, id, color) {
       isLayoutNode: true,
       parameters: {
         groupLabel: label,
-        groupColor: color,
+        groupColor: pair.fill,
+        groupOpacity: GROUP_OPACITY,
+        groupBorderColor: pair.border,
+        groupTextColor: pair.border,
       },
     },
   }
@@ -1007,16 +1017,12 @@ async function main() {
   const rows = []
   const pendingParents = []
   const switched = []
-  const usedGroupTones = {
+  const usedGroupFills = {
     used: new Set(
       flow.nodes
         .filter(node => node.type === 'group')
-        .flatMap(node => {
-          const params = node.data?.parameters ?? {}
-          return [params.groupColor, params.groupBorderColor]
-            .map(value => String(value ?? '').toLowerCase())
-            .filter(color => GROUP_TONES.includes(color))
-        }),
+        .map(node => String(node.data?.parameters?.groupColor ?? '').toLowerCase())
+        .filter(color => GROUP_FILLS.has(color)),
     ),
     extra: 0,
   }
@@ -1083,7 +1089,7 @@ async function main() {
     }
     const id = item.id && !taken.has(item.id) ? (taken.add(item.id), item.id) : newId()
     let node
-    if (item.group !== undefined) node = groupNode(item, id, nextGroupTone(usedGroupTones))
+    if (item.group !== undefined) node = groupNode(item, id, nextGroupPair(usedGroupFills))
     else if (item.comment !== undefined) node = commentNode(item, id)
     else if (item.name) {
       const { bundleName } = splitBundle(item.bundle)
