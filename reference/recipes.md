@@ -142,7 +142,8 @@ node $S/ship.mjs flow.json -p "$PROJ" -w "$WF"   # check + validate + save-draft
 
 - `{ "id": 旧 id, … }` **不写 `name`**（或 `name`+包名与画布相同）：改这个节点，`parameters` 按键合并，`summary` / `credentials` / `parent` 覆盖，**旧 id 不变**。
 - `{ "id": 旧 id, "bundle", "name": 新类型, … }`：`name` 或包名与画布不同时是**切换类型**。build 分配新的 `n-` id、按新类型表单重建 `data`（不合并旧参数），入边/出边改到新 id；旧 id 仍可写在边和 `parent` 里，会解析到新节点。切换后出边里新类型没有的出口会删掉，某条边一个出口都不剩就 ERROR——在 `edges` 里用旧 id 写上新出口即可。不要用 `remove` 再另起 key（那样边不会自动接上）。
-- `remove` 一颗执行节点，又用新 key 建同 `name`、同包名的节点：ERROR，不写文件。类型没变就把旧 id 写到节点上。删掉一颗、同时新增另一颗同类型，同样 ERROR，分成两次 spec。
+- `remove` 一颗执行节点，又用新 key 建同 `name`、同包名的节点：类型没变就沿用被删节点的 id（后台算更新）。先认 spec 上的旧 id，再认唯一对上的 `summary`，该类型只剩一颗时即使改了 summary 也沿用。多颗对不上才 ERROR，把旧 id 写到节点上。这种替换会拆掉原来的边，要保留的边在 spec 里重写；只改参数别用 `remove`，写旧 id 原地合并。
+- http 宏改已有接口时，触发器、校验、400 应答和这条链上唯一的 500 应答沿用旧 id。宏上写了触发器旧 id 就用它（改 path 时要写）；没写则按 path + method 对。画布上还有别的接口时，不要指望「只剩一个触发器」自动对上。已经按来源拆开的多份 500 不自动改，要改就按旧 id 写进 spec。
 - 边两端可以写新节点的 key，也可以写旧节点 id。`remove` 写确实不要的旧节点 id（连同它的边一起删）或旧边 id。上面插入 WaitNode 的例子就是在两个节点之间插入一个节点，删的是边，不是同类型节点。
 - `--base` 直接吃 `get-draft` 的整份响应。`--fetch` 会补拉草稿里已有节点的目录。
 - 替换或重写整条流程也用 `--base`，能对上且类型没变的节点写旧 id。不要用空 spec 覆盖已有草稿。改节点职责时同步改 `summary`。沿用草稿的 `direction`；build 会整图重排，只改参数时加 `--no-layout`；用户手动调过布局时先问。

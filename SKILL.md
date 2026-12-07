@@ -100,7 +100,7 @@ build 的 WARNING 都要处理：必填没填（只查当前显示的字段）�
 - **循环允许，但必须有出口**（If / Switch 的另一支、失败出口、次数用尽、超时）。没有就补退出条件，条件不清楚就问用户。
 - **默认不加批注、不写接口文档、不分组。** 用户要求时才加 `comment`（见 comment-node.md）。执行节点约 15 个以上或能清楚分出几块职责时按模块分组，组内节点写 `parent`，分组框只写标题。
 - **方向** `direction` 默认 `TB`；用户要横排才 `LR`；改已有沿用草稿。
-- **改已有草稿**：`get-draft` → `draft.mjs` 看节点 id 和改过的参数 → spec 用旧 `id` 只写要改的节点 → `build.mjs --base draft.json`。类型不变就沿用旧 id，不要 `remove` 再建同类型（ERROR）；换 `name` 或包名时仍写旧 id，build 分配新 id 并改写边。只改参数加 `--no-layout`；改动只在一个分组里用 `layout.mjs --group`；用户手动调过布局时先问再重排。详见 recipes「改已有流程」。
+- **改已有草稿**：`get-draft` → `draft.mjs` 看节点 id 和改过的参数 → spec 用旧 `id` 只写要改的节点 → `build.mjs --base draft.json`。类型不变就沿用旧 id（写了相同 `name` 也一样）。`remove` 后再建同类型时，能对上的沿用被删节点的 id（显式 id、唯一 `summary`，或该类型只剩一颗），对不上才 ERROR；http 宏会沿用同一条接口链上的触发器、校验和应答 id。换 `name` 或包名时仍写旧 id，build 分配新 id 并改写边。只改参数加 `--no-layout`；改动只在一个分组里用 `layout.mjs --group`；用户手动调过布局时先问再重排。详见 recipes「改已有流程」。
 - **会写数据**的流程先按 [data-consistency.md](reference/data-consistency.md) 定事务和幂等；有失败告警按 [alerts.md](reference/alerts.md)。
 
 ## 环境里没有对应节点：先做 Bundle，再回来编排

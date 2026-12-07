@@ -55,8 +55,13 @@
  * --base 在已有画布上改：
  *   - 只改参数 / summary / credentials：`{ "id": "n-旧id", "parameters": {…} }`（不写 name，或 name+bundle 与画布相同）→ 旧 id 不变，parameters 按键合并。
  *   - `{ "id": "n-旧id", "perSource": true }`：这颗节点有多条入边时，除第一条外各克隆一份（含独占下游）。已有节点不自动拆开，只报收口 WARNING，用户同意后再写。
- *   - 类型不变却 remove 后再用新 key 建同类型节点：ERROR，不写文件。把旧 id 写到节点上原地改。
- *     删掉一颗又在同一次 spec 里新建另一颗同类型，同样 ERROR，分成两次。
+ *   - 类型不变却 remove 后再用新 key 建同类型节点：沿用被删节点的 id（后台算更新，不是新建）。
+ *     配对顺序：spec 上的 id 就是被删的那个 → summary 唯一对上 → 该类型被删的和新建的都只剩一颗。
+ *     还对不上（多颗且 summary 不同）才 ERROR，列出旧 id，要求写上 id，避免两颗同类型对调身份。
+ *     参数按新节点重建，原来的边已随 remove 拆掉，要保留的边在 spec 里重写。改参数优先写旧 id、不要 remove。
+ *   - http 宏在 --base 下按同一条接口链写回旧 id：宏上的 id，否则 path + method 唯一命中的触发器；
+ *     再沿用它出边指向的校验节点、校验节点 Invalid 出口上的应答，以及这条链上仅有的一个 500 应答。
+ *     不因为「画布上只有一个触发器」就占用它（那会覆盖另一条接口）。一个 id 只给一条链。
  *   - 切换节点类型：`{ "id": "n-旧id", "bundle": "…", "name": "新类型", "parameters": {…} }`（name 或包名与画布不同）→
  *     分配新的 n- id，按新类型表单重建 data（不合并旧参数），边的 source/target 与边 id 跟着改；旧 id 本张画布不再用，避开按 id 缓存的旧节点。
  *     切换后出边里新类型没有的出口会删掉；某条边一个出口都不剩就 ERROR。切换不要写 remove（remove 是删了重加，边不会自动接上）。
@@ -239,16 +244,97 @@ function validateRule(item, where, report) {
   return isObject(extra) ? { ...rule, ...extra } : rule
 }
 
+function responseStatus(node) {
+  const code = node?.data?.parameters?.options?.responseStatusCode
+  return code == null || code === '' ? null : Number(code)
+}
+
+function nodesOfType(flow, name, bundleName, claimed) {
+  return (flow?.nodes ?? []).filter(node => node?.data?.name === name && node?.data?.bundleName === bundleName && !claimed.has(node.id))
+}
+
+function reachableIds(flow, rootId) {
+  const seen = new Set([rootId])
+  const queue = [rootId]
+  for (const id of queue) {
+    for (const edge of flow?.edges ?? []) {
+      if (edge.source !== id || seen.has(edge.target)) continue
+      seen.add(edge.target)
+      queue.push(edge.target)
+    }
+  }
+  return seen
+}
+
+/**
+ * --base 时把同一条接口链的旧 id 写回宏展开的节点，类型没变就原地改，而不是新建。
+ * 触发器只认宏上的 id，或 path + method 唯一命中；不要因为整张图只剩一个触发器就占用它。
+ */
+function stampHttpChain(flow, claimed, http, item, method, bundle, pushed) {
+  if (!flow) return
+  const { bundleName } = splitBundle(bundle)
+  const triggerName = http.trigger ?? 'WebhookTriggerNode'
+  const triggers = nodesOfType(flow, triggerName, bundleName, claimed)
+  let trigger = null
+  if (item.id) trigger = triggers.find(node => node.id === item.id) ?? null
+  else {
+    const hits = triggers.filter(node => {
+      const params = node.data?.parameters ?? {}
+      const methods = [].concat(params.methods ?? []).map(value => String(value).toUpperCase())
+      return params.path === http.path && methods.includes(method)
+    })
+    if (hits.length === 1) trigger = hits[0]
+  }
+  if (!trigger) return
+  claimed.add(trigger.id)
+  const triggerSpec = pushed.get(item.key)
+  if (triggerSpec) triggerSpec.id = trigger.id
+
+  const validateHits = (flow.edges ?? [])
+    .filter(edge => edge.source === trigger.id)
+    .map(edge => (flow.nodes ?? []).find(node => node.id === edge.target))
+    .filter(node => node?.data?.name === 'ValidateNode' && node.data?.bundleName === bundleName && !claimed.has(node.id))
+  if (validateHits.length === 1) {
+    const validate = validateHits[0]
+    claimed.add(validate.id)
+    const validateSpec = pushed.get(`${item.key}.validate`)
+    if (validateSpec) validateSpec.id = validate.id
+    const invalidHits = (flow.edges ?? [])
+      .filter(edge => edge.source === validate.id && (edge.data?.relations ?? []).some(rel => rel?.name === 'Invalid'))
+      .map(edge => (flow.nodes ?? []).find(node => node.id === edge.target))
+      .filter(node => node?.data?.name === 'WebhookResponseNode' && node.data?.bundleName === bundleName && !claimed.has(node.id))
+    if (invalidHits.length === 1) {
+      claimed.add(invalidHits[0].id)
+      const invalidSpec = pushed.get(`${item.key}.invalid`)
+      if (invalidSpec) invalidSpec.id = invalidHits[0].id
+    }
+  }
+
+  if (http.onError === false) return
+  const reachable = reachableIds(flow, trigger.id)
+  const errors = (flow.nodes ?? []).filter(node => reachable.has(node.id)
+    && node.data?.name === 'WebhookResponseNode'
+    && node.data?.bundleName === bundleName
+    && !claimed.has(node.id)
+    && responseStatus(node) === 500)
+  if (errors.length !== 1) return
+  claimed.add(errors[0].id)
+  const errorSpec = pushed.get(`${item.key}.error`)
+  if (errorSpec) errorSpec.id = errors[0].id
+}
+
 /**
  * 把 `{ key, http: {...} }` 展开成触发器 + ValidateNode + Invalid 的 400 应答，并补两条边。
  * 返回 { nodes, edges, aliases }：aliases 把宏的 key 指到校验节点，后面的边从宏 key 出发（默认出口）时接在校验通过之后。
+ * flow 是 --base 的画布时，展开出的触发器、校验、400 和唯一的 500 沿用这条链上的旧 id。
  */
-function expandMacros(spec, report) {
+function expandMacros(spec, report, flow = null) {
   const nodes = []
   const edges = []
   const aliases = new Map()
   const types = new Set()
   const errorTargets = []
+  const claimed = new Set()
   for (const item of spec.nodes) {
     if (!isObject(item) || !isObject(item.http)) {
       nodes.push(item)
@@ -283,14 +369,19 @@ function expandMacros(spec, report) {
       options: { ...(http.parameters?.options ?? {}), cors },
     }
     const triggerName = http.trigger ?? 'WebhookTriggerNode'
-    nodes.push({
+    const pushed = new Map()
+    const push = node => {
+      nodes.push(node)
+      pushed.set(node.key, node)
+    }
+    push({
       key: item.key, bundle, name: triggerName, summary: item.summary ?? http.summary ?? '接收请求',
       parameters: triggerParams, credentials: item.credentials ?? http.credentials, parent: item.parent, id: item.id,
     })
     types.add(`${splitBundle(bundle).bundleName}\0${triggerName}`)
     if (http.onError !== false) {
       const errorKey = `${item.key}.error`
-      nodes.push({
+      push({
         key: errorKey, bundle, name: 'WebhookResponseNode', summary: http.errorSummary ?? '处理失败',
         parameters: {
           responseType: 'custom',
@@ -305,29 +396,30 @@ function expandMacros(spec, report) {
       errorTargets.push({ trigger: item.key, target: errorKey, shared: http.errorShared === true })
     }
     const rules = (http.validate ?? []).map(rule => validateRule(rule, where, report)).filter(Boolean)
-    if (!rules.length) {
-      if (http.validate === undefined) report.warn(where, '没写 validate：接口有入参时按 http.md「默认校验入参」写；确实没有入参写 "validate": []')
-      continue
+    if (rules.length) {
+      const validateKey = `${item.key}.validate`
+      const invalidKey = `${item.key}.invalid`
+      push({
+        key: validateKey, bundle, name: 'ValidateNode', summary: http.validateSummary ?? '校验参数',
+        parameters: { configType: 'rules', rules, keepOtherFields: true }, parent: item.parent,
+      })
+      push({
+        key: invalidKey, bundle, name: 'WebhookResponseNode', summary: http.invalidSummary ?? '参数错误',
+        parameters: {
+          responseType: 'custom',
+          outputType: 'json',
+          jsonValue: http.invalidBody ?? { code: 400, message: '参数不合法', errors: '={{msg.output.errors}}' },
+          options: { responseStatusCode: 400 },
+        },
+        parent: item.parent,
+      })
+      edges.push([item.key, validateKey], [validateKey, invalidKey, 'Invalid'])
+      aliases.set(item.key, validateKey)
+      for (const name of ['ValidateNode', 'WebhookResponseNode']) types.add(`${splitBundle(bundle).bundleName}\0${name}`)
+    } else if (http.validate === undefined) {
+      report.warn(where, '没写 validate：接口有入参时按 http.md「默认校验入参」写；确实没有入参写 "validate": []')
     }
-    const validateKey = `${item.key}.validate`
-    const invalidKey = `${item.key}.invalid`
-    nodes.push({
-      key: validateKey, bundle, name: 'ValidateNode', summary: http.validateSummary ?? '校验参数',
-      parameters: { configType: 'rules', rules, keepOtherFields: true }, parent: item.parent,
-    })
-    nodes.push({
-      key: invalidKey, bundle, name: 'WebhookResponseNode', summary: http.invalidSummary ?? '参数错误',
-      parameters: {
-        responseType: 'custom',
-        outputType: 'json',
-        jsonValue: http.invalidBody ?? { code: 400, message: '参数不合法', errors: '={{msg.output.errors}}' },
-        options: { responseStatusCode: 400 },
-      },
-      parent: item.parent,
-    })
-    edges.push([item.key, validateKey], [validateKey, invalidKey, 'Invalid'])
-    aliases.set(item.key, validateKey)
-    for (const name of ['ValidateNode', 'WebhookResponseNode']) types.add(`${splitBundle(bundle).bundleName}\0${name}`)
+    stampHttpChain(flow, claimed, http, item, method, bundle, pushed)
   }
   return { nodes, edges, aliases, types, errorTargets }
 }
@@ -887,6 +979,67 @@ function rewireNodeId(flow, oldId, newId) {
   flow.edges = result
 }
 
+/**
+ * remove 后再建同类型：能对上就沿用旧 id。
+ * 顺序：spec 上的 id → summary 唯一对上 → 该类型被删的和新建的都只剩一颗。
+ * 对不上的放进 ambiguous，调用方报 ERROR，不分配新 id。
+ */
+function pairRemovedIds(newSpecs, removedExec) {
+  const claims = new Map()
+  const used = new Set()
+  const bundleOf = item => splitBundle(item.bundle).bundleName
+  const same = (entry, item) => entry.name === item.name && entry.bundleName === bundleOf(item)
+
+  for (const item of newSpecs) {
+    if (!item.id) continue
+    const hit = removedExec.find(entry => entry.id === item.id && same(entry, item) && !used.has(entry.id))
+    if (!hit) continue
+    claims.set(item, hit.id)
+    used.add(hit.id)
+  }
+
+  for (const item of newSpecs) {
+    if (claims.has(item) || item.summary == null || item.summary === '') continue
+    const pool = removedExec.filter(entry => !used.has(entry.id) && same(entry, item) && entry.summary === item.summary)
+    const rivals = newSpecs.filter(other => other !== item && !claims.has(other) && other.summary === item.summary
+      && other.name === item.name && bundleOf(other) === bundleOf(item))
+    if (pool.length === 1 && rivals.length === 0) {
+      claims.set(item, pool[0].id)
+      used.add(pool[0].id)
+    }
+  }
+
+  const pending = new Map()
+  for (const item of newSpecs) {
+    if (claims.has(item)) continue
+    const key = `${bundleOf(item)}\0${item.name}`
+    if (!pending.has(key)) pending.set(key, [])
+    pending.get(key).push(item)
+  }
+  for (const [key, items] of pending) {
+    const splitAt = key.indexOf('\0')
+    const bundleName = key.slice(0, splitAt)
+    const name = key.slice(splitAt + 1)
+    const pool = removedExec.filter(entry => !used.has(entry.id) && entry.name === name && entry.bundleName === bundleName)
+    if (pool.length === 1 && items.length === 1) {
+      claims.set(items[0], pool[0].id)
+      used.add(pool[0].id)
+    }
+  }
+
+  const ambiguous = new Map()
+  for (const item of newSpecs) {
+    if (claims.has(item)) continue
+    const pool = removedExec.filter(entry => !used.has(entry.id) && same(entry, item))
+    if (pool.length) ambiguous.set(item, pool)
+  }
+  return { claims, ambiguous }
+}
+
+function removedLabel(entry) {
+  return entry.summary ? `${entry.id}「${entry.summary}」` : entry.id
+}
+
 /** 原地改参数 / summary / credentials（类型不变）。 */
 function patchExistingNode(item, target, lookup, report, pendingParents, keyToId, rows) {
   const data = target.data ?? (target.data = {})
@@ -988,7 +1141,7 @@ async function main() {
   const flow = base ?? { nodes: [], edges: [] }
   const baseIds = new Set(flow.nodes.map(node => node.id))
   const report = createReport()
-  const macro = expandMacros(spec, report)
+  const macro = expandMacros(spec, report, base ? flow : null)
   spec.nodes = macro.nodes
   spec.edges = [...macro.edges.filter(edge => edge.length === 2), ...(spec.edges ?? []), ...macro.edges.filter(edge => edge.length === 3)]
 
@@ -1010,7 +1163,9 @@ async function main() {
   if (removed.size) {
     for (const node of flow.nodes) {
       if (!removed.has(node.id) || !node.data?.name || !node.data?.bundleName) continue
-      removedExec.push({ id: node.id, name: node.data.name, bundleName: node.data.bundleName })
+      removedExec.push({
+        id: node.id, name: node.data.name, bundleName: node.data.bundleName, summary: node.data.summary ?? '',
+      })
     }
     const orphans = flow.nodes.filter(node => removed.has(node.parentNode)).map(node => node.id)
     if (orphans.length) report.error('remove', `删掉的分组框里还有节点 ${orphans.join(', ')}，先把它们一起删掉或改 parent`)
@@ -1033,6 +1188,10 @@ async function main() {
 
   const taken = new Set(flow.nodes.map(node => node.id))
   const newId = newIdFactory(taken)
+  const presentIds = new Set(flow.nodes.map(node => node.id))
+  const newExec = spec.nodes.filter(item => isObject(item) && item.name && item.group === undefined && item.comment === undefined
+    && !(item.id && presentIds.has(item.id)))
+  const { claims, ambiguous } = pairRemovedIds(newExec, removedExec)
   const keyToId = new Map()
   const order = []
   const rows = []
@@ -1112,18 +1271,29 @@ async function main() {
       report.error(`节点 ${item.key}`, 'key 重复')
       continue
     }
-    const id = item.id && !taken.has(item.id) ? (taken.add(item.id), item.id) : newId()
+    let id = null
+    if (item.name && item.group === undefined && item.comment === undefined) {
+      const pool = ambiguous.get(item)
+      if (pool) {
+        const { bundleName } = splitBundle(item.bundle)
+        report.error(`节点 ${item.key}`,
+          `类型没变（${bundleName} ${item.name}），remove 了 ${pool.map(removedLabel).join('、')}，对不上要沿用哪一个。把旧 id 写到这个节点上`)
+        continue
+      }
+      const reused = claims.get(item)
+      if (reused) {
+        taken.add(reused)
+        id = reused
+      }
+    }
+    if (id == null) {
+      const blocked = item.id && removedExec.some(entry => entry.id === item.id)
+      id = item.id && !taken.has(item.id) && !blocked ? (taken.add(item.id), item.id) : newId()
+    }
     let node
     if (item.group !== undefined) node = groupNode(item, id, nextGroupTone(usedGroupTones))
     else if (item.comment !== undefined) node = commentNode(item, id)
     else if (item.name) {
-      const { bundleName } = splitBundle(item.bundle)
-      const same = removedExec.filter(entry => entry.name === item.name && entry.bundleName === bundleName)
-      if (same.length) {
-        report.error(`节点 ${item.key}`,
-          `类型没变（${bundleName} ${item.name}），不要 remove ${same.map(entry => entry.id).join('、')} 后再新建。把旧 id 写到这个节点上`)
-        continue
-      }
       const data = buildExecData(item, lookup, report, args.defaults)
       if (!data) continue
       node = { id, type: 'default', position: { x: 0, y: 0 }, data }

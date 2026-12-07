@@ -75,7 +75,7 @@ else
   echo "FAIL errors 汇总不对"; failures=$((failures + 1))
 fi
 
-# --base：只改参数保留 id；同类型写了 name 也保留 id；remove 后新建同类型失败；切换类型换新 id；出口对不上失败
+# --base：只改参数保留 id；同类型写了 name 也保留 id；remove 后新建同类型沿用旧 id；对不上才失败；切换类型换新 id；出口对不上失败
 HTTP_ID="$(node -e "const f=require('$OUT/flow.json');console.log(f.nodes.find(n=>n.data?.summary==='拉取预报').id)")"
 cp "$OUT/flow.json" "$OUT/base.json"
 cat >"$OUT/patch.json" <<EOF
@@ -114,18 +114,70 @@ else
 fi
 
 cat >"$OUT/recreate.json" <<EOF
-{"nodes":[{"key":"http2","bundle":"buildify/core","name":"HttpRequestNode","summary":"再拉一次","parameters":{"url":"https://example.com"}}],"remove":["$HTTP_ID"]}
+{"nodes":[{"key":"http2","id":"n-mintedXX","bundle":"buildify/core","name":"HttpRequestNode","summary":"再拉一次","parameters":{"url":"https://example.com"}}],"remove":["$HTTP_ID"]}
 EOF
-expect 1 "build --base remove 后新建同类型" node "$HERE/build.mjs" "$OUT/recreate.json" --base "$OUT/base.json" -o "$OUT/recreate-out.json" --dir "$FIX/catalog" --no-layout
-if [ -e "$OUT/recreate-out.json" ]; then
-  echo "FAIL remove 后新建同类型时不应写文件"
-  failures=$((failures + 1))
-elif ! grep -q "类型没变" "$OUT/last.log" || ! grep -q "$HTTP_ID" "$OUT/last.log"; then
-  echo "FAIL remove 后新建同类型的报错没点出旧 id"
-  sed 's/^/     /' "$OUT/last.log"
-  failures=$((failures + 1))
+expect 0 "build --base remove 后新建同类型" node "$HERE/build.mjs" "$OUT/recreate.json" --base "$OUT/base.json" -o "$OUT/recreate-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/recreate-out.json');
+const node=flow.nodes.find(n=>n.id==='$HTTP_ID');
+if(!node) process.exit(1);
+if(node.data.name!=='HttpRequestNode' || node.data.summary!=='再拉一次') process.exit(1);
+if(node.data.parameters.url!=='https://example.com') process.exit(1);
+if(flow.nodes.some(n=>n.id==='n-mintedXX')) process.exit(1);
+if(flow.nodes.filter(n=>n.data?.name==='HttpRequestNode').length!==1) process.exit(1);
+"; then
+  echo "ok   remove 后新建同类型沿用旧 id"
 else
-  echo "ok   remove 后新建同类型不写文件"
+  echo "FAIL remove 后新建同类型应沿用旧 id"; failures=$((failures + 1))
+fi
+
+cat >"$OUT/two-http.json" <<'EOF'
+{"nodes":[
+  {"key":"a","bundle":"buildify/core","name":"HttpRequestNode","summary":"拉取预报","parameters":{"url":"https://example.com/a"}},
+  {"key":"b","bundle":"buildify/core","name":"HttpRequestNode","summary":"再拉一次","parameters":{"url":"https://example.com/b"}}
+],"edges":[["a","b"]]}
+EOF
+expect 0 "build 两颗同类型" node "$HERE/build.mjs" "$OUT/two-http.json" -o "$OUT/two-http-base.json" --dir "$FIX/catalog" --no-layout
+node -e "
+const fs=require('node:fs');
+const flow=require('$OUT/two-http-base.json');
+const id=summary=>flow.nodes.find(n=>n.data.summary===summary).id;
+fs.writeFileSync('$OUT/two-reuse.json', JSON.stringify({
+  nodes: [
+    {key:'a2', bundle:'buildify/core', name:'HttpRequestNode', summary:'拉取预报', parameters:{url:'https://example.com/a2'}},
+    {key:'b2', bundle:'buildify/core', name:'HttpRequestNode', summary:'再拉一次', parameters:{url:'https://example.com/b2'}}
+  ],
+  remove: [id('拉取预报'), id('再拉一次')]
+}));
+fs.writeFileSync('$OUT/two-ambiguous.json', JSON.stringify({
+  nodes: [
+    {key:'a2', bundle:'buildify/core', name:'HttpRequestNode', summary:'左边请求', parameters:{url:'https://example.com/a2'}},
+    {key:'b2', bundle:'buildify/core', name:'HttpRequestNode', summary:'右边请求', parameters:{url:'https://example.com/b2'}}
+  ],
+  remove: [id('拉取预报'), id('再拉一次')]
+}));
+fs.writeFileSync('$OUT/two-ids.json', JSON.stringify({a:id('拉取预报'), b:id('再拉一次')}));
+"
+expect 0 "build --base 同类型按 summary 沿用 id" node "$HERE/build.mjs" "$OUT/two-reuse.json" --base "$OUT/two-http-base.json" -o "$OUT/two-reuse-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/two-reuse-out.json');
+const ids=require('$OUT/two-ids.json');
+const node=summary=>flow.nodes.find(n=>n.data.summary===summary);
+const a=node('拉取预报'), b=node('再拉一次');
+if(!a || !b || a.id!==ids.a || b.id!==ids.b) process.exit(1);
+if(a.data.parameters.url!=='https://example.com/a2' || b.data.parameters.url!=='https://example.com/b2') process.exit(1);
+"; then
+  echo "ok   两颗同类型按 summary 各沿用自己的 id"
+else
+  echo "FAIL 两颗同类型应按 summary 沿用旧 id"; failures=$((failures + 1))
+fi
+expect 1 "build --base 同类型对不上" node "$HERE/build.mjs" "$OUT/two-ambiguous.json" --base "$OUT/two-http-base.json" -o "$OUT/two-ambiguous-out.json" --dir "$FIX/catalog" --no-layout
+if [ -e "$OUT/two-ambiguous-out.json" ]; then
+  echo "FAIL 同类型对不上时不应写文件"; failures=$((failures + 1))
+elif ! grep -q "类型没变" "$OUT/last.log" || ! grep -q "$(node -e "console.log(require('$OUT/two-ids.json').a)")" "$OUT/last.log"; then
+  echo "FAIL 同类型对不上的报错没点出旧 id"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+else
+  echo "ok   同类型对不上不写文件"
 fi
 
 cat >"$OUT/switch.json" <<EOF
@@ -208,6 +260,56 @@ if (edge(check, reply)?.data.relations[0].name !== 'Success') fail('宏 key 出�
 if (edge(hook, reply)) fail('不应从触发器直接连到应答')
 EOF
 if [ $? -eq 0 ]; then echo "ok   http 宏内容断言"; else echo "FAIL http 宏内容断言"; sed 's/^/     /' "$OUT/assert-http.log"; failures=$((failures + 1)); fi
+
+node -e "
+const fs=require('node:fs');
+const flow=require('$OUT/http.json');
+const id=pred=>flow.nodes.find(pred).id;
+fs.writeFileSync('$OUT/http-ids.json', JSON.stringify({
+  hook: id(n=>n.data?.name==='WebhookTriggerNode'),
+  check: id(n=>n.data?.name==='ValidateNode'),
+  bad: id(n=>n.data?.parameters?.options?.responseStatusCode===400),
+  err: id(n=>n.data?.parameters?.options?.responseStatusCode===500)
+}));
+"
+cat >"$OUT/http-edit.json" <<'EOF'
+{"nodes":[
+  {"key":"api","http":{"method":"GET","path":"/orders/:id",
+    "validate":["pathParams.id",["pathParams.id","pattern","^\\d{1,20}$"],["query.size","max",100,{"skipIfMissing":true}]]}}
+]}
+EOF
+expect 0 "build --base 改 http 校验" node "$HERE/build.mjs" "$OUT/http-edit.json" --base "$OUT/http.json" -o "$OUT/http-edit-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/http-edit-out.json');
+const ids=require('$OUT/http-ids.json');
+const node=id=>flow.nodes.find(n=>n.id===id);
+const check=node(ids.check);
+if(!node(ids.hook) || !check || !node(ids.bad) || !node(ids.err)) process.exit(1);
+const pattern=check.data.parameters.rules.find(rule=>rule.pattern);
+if(pattern?.pattern!=='^\\\\d{1,20}$') process.exit(1);
+if(flow.nodes.filter(n=>n.data?.name==='WebhookTriggerNode').length!==1) process.exit(1);
+if(flow.nodes.filter(n=>n.data?.name==='ValidateNode').length!==1) process.exit(1);
+"; then
+  echo "ok   改校验规则时触发器、校验、400、500 的 id 不变"
+else
+  echo "FAIL 改 http 校验不应更换节点 id"; failures=$((failures + 1))
+fi
+cat >"$OUT/http-other.json" <<'EOF'
+{"nodes":[{"key":"other","http":{"method":"POST","path":"/other","validate":[]}}]}
+EOF
+expect 0 "build --base 另加一条接口" node "$HERE/build.mjs" "$OUT/http-other.json" --base "$OUT/http.json" -o "$OUT/http-other-out.json" --dir "$FIX/catalog" --no-layout
+if node -e "
+const flow=require('$OUT/http-other-out.json');
+const ids=require('$OUT/http-ids.json');
+const hooks=flow.nodes.filter(n=>n.data?.name==='WebhookTriggerNode');
+const added=hooks.find(n=>n.data?.parameters?.path==='/other');
+if(hooks.length!==2 || !added || added.id===ids.hook) process.exit(1);
+if(!flow.nodes.some(n=>n.id===ids.hook && n.data.parameters.path==='/orders/:id')) process.exit(1);
+"; then
+  echo "ok   新增另一条接口不占用已有触发器 id"
+else
+  echo "FAIL 新增接口不应沿用已有触发器 id"; failures=$((failures + 1))
+fi
 
 cat >"$OUT/http-js.json" <<'EOF'
 {"nodes":[
