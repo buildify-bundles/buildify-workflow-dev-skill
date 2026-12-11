@@ -1374,16 +1374,40 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
     const innerIds = new Set(block.nodes.map(node => node.id))
     const inner = forward.filter(edge => innerIds.has(edge.source) && innerIds.has(edge.target))
     if (!layoutGraph(block.nodes, inner, direction, 0, 0, { splitWide })) return false
-    const entry = (block.attach && byId.get(block.attach.target)) || block.nodes[0]
-    const anchor = (block.attach && byId.get(block.attach.source)) || path[0]
-    const anchorIndex = pathIndex.get(anchor.id) ?? 0
-    const entryFlow = flowOf(anchor) + flowSize(anchor) + gapAfter(anchor)
     const entryCross = mainCrossEnd + laneGap
-    shiftNodes(
-      block.nodes,
-      (horizontal ? entryFlow : entryCross) - entry.position.x,
-      (horizontal ? entryCross : entryFlow) - entry.position.y,
-    )
+    const merge = !block.attach && block.rejoins[0]
+    let anchorIndex
+    if (merge) {
+      // 另一个入口汇入主流程：汇回源节点和汇入点的上一层同层，入口排成一行
+      const source = byId.get(merge.source)
+      const index = pathIndex.get(merge.target) ?? 0
+      anchorIndex = Math.max(index - 1, 0)
+      const sourceFlow = index > 0
+        ? flowOf(path[index - 1])
+        : flowOf(path[index]) - segmentGap(direction, outCount.get(source.id) || 1, []) - flowSize(source)
+      const box = boundsOf(block.nodes)
+      shiftNodes(
+        block.nodes,
+        horizontal ? sourceFlow - source.position.x : entryCross - box.minX,
+        horizontal ? entryCross - box.minY : sourceFlow - source.position.y,
+      )
+      const start = horizontal ? boundsOf(block.nodes).minX : boundsOf(block.nodes).minY
+      const origin = horizontal ? marginx : marginy
+      if (start < origin) {
+        shiftNodes(block.nodes, horizontal ? origin - start : 0, horizontal ? 0 : origin - start)
+        shiftAfter(0, origin - start)
+      }
+    } else {
+      const entry = (block.attach && byId.get(block.attach.target)) || block.nodes[0]
+      const anchor = (block.attach && byId.get(block.attach.source)) || path[0]
+      anchorIndex = pathIndex.get(anchor.id) ?? 0
+      const entryFlow = flowOf(anchor) + flowSize(anchor) + gapAfter(anchor)
+      shiftNodes(
+        block.nodes,
+        (horizontal ? entryFlow : entryCross) - entry.position.x,
+        (horizontal ? entryCross : entryFlow) - entry.position.y,
+      )
+    }
     const siblingEnd = branchEnd.get(anchorIndex)
     if (siblingEnd != null) {
       const box = boundsOf(block.nodes)
@@ -1429,7 +1453,50 @@ function layoutMainColumn(units, forward, direction, marginx, marginy, splitWide
     }
   }
   centerBranchParents(path, forward, byId, horizontal, units)
+  centerMergeEntries(path, forward, byId, horizontal, units, laneGap)
   return true
+}
+
+/**
+ * 几个入口（入度 0、只有一条出边）汇入主流程同一个节点时，入口排在同一行（横排同一列），
+ * 整排以汇入节点的中线对称排开。汇入节点和后面的主流程不动。挪过去会压住其他卡片时保持原样。
+ */
+function centerMergeEntries(path, forward, byId, horizontal, obstacles, gap) {
+  const inCount = new Map()
+  const outCount = new Map()
+  for (const edge of forward) {
+    inCount.set(edge.target, (inCount.get(edge.target) || 0) + 1)
+    outCount.set(edge.source, (outCount.get(edge.source) || 0) + 1)
+  }
+  const size = node => getNodeSize(node)
+  const crossOf = node => (horizontal ? node.position.y : node.position.x)
+  const crossSize = node => (horizontal ? size(node).h : size(node).w)
+  const flowOf = node => (horizontal ? node.position.x : node.position.y)
+  path.forEach((target, index) => {
+    if (index === 0) return
+    const head = path[index - 1]
+    const sources = [...new Set(forward.filter(edge => edge.target === target.id).map(edge => edge.source))]
+      .map(id => byId.get(id))
+      .filter(Boolean)
+    if (sources.length < 2 || !sources.includes(head)) return
+    if (!sources.every(node => !inCount.get(node.id) && outCount.get(node.id) === 1)) return
+    if (!sources.every(node => Math.abs(flowOf(node) - flowOf(head)) < 0.5)) return
+    const row = [head, ...sources.filter(node => node !== head).sort((a, b) => crossOf(a) - crossOf(b))]
+    const total = row.reduce((sum, node) => sum + crossSize(node), 0) + gap * (row.length - 1)
+    let cursor = crossOf(target) + crossSize(target) / 2 - total / 2
+    const next = row.map((node) => {
+      const position = horizontal ? { ...node.position, y: cursor } : { ...node.position, x: cursor }
+      cursor += crossSize(node) + gap
+      return { node, position }
+    })
+    const ids = new Set(row.map(node => node.id))
+    const hit = next.some(({ node, position }) => {
+      const box = boundsOf([{ ...node, position }])
+      return obstacles.some(other => !ids.has(other.id) && boxesOverlap(box, boundsOf([other])))
+    })
+    if (hit) return
+    for (const { node, position } of next) node.position = position
+  })
 }
 
 /**

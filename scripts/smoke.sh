@@ -636,6 +636,38 @@ else
   echo "FAIL 竖排分块结果不对"; failures=$((failures + 1))
 fi
 
+write_flow '
+const node = id => ({ id, type: "default", position: { x: 0, y: 0 }, data: { summary: id } })
+const edge = (s, t) => ({ id: s + "_" + t, source: s, target: t, data: { relations: [{ name: "Success", label: "成功" }] } })
+process.stdout.write(JSON.stringify({ nodes: ["a","b","c","d"].map(node), edges: [edge("a","c"), edge("b","c"), edge("c","d")] }))
+' "$OUT/merge.json"
+expect 0 "竖排多入口" node "$HERE/layout.mjs" "$OUT/merge.json" -o "$OUT/merge-tb.json"
+expect 0 "竖排多入口 --check" node "$HERE/layout.mjs" "$OUT/merge-tb.json" --check
+expect 0 "横排多入口" node "$HERE/layout.mjs" "$OUT/merge.json" --direction LR -o "$OUT/merge-lr.json"
+expect 0 "横排多入口 --check" node "$HERE/layout.mjs" "$OUT/merge-lr.json" --check
+if node - "$OUT/merge-tb.json" "$OUT/merge-lr.json" <<'EOF'
+const fs = require('node:fs')
+const fail = message => { console.error(message); process.exit(1) }
+const check = (file, flowKey, crossKey, crossSize) => {
+  const flow = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const at = id => flow.nodes.find(node => node.id === id).position
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(at)
+  if (a[flowKey] !== b[flowKey]) fail(`${file}: 两个入口不在同一排`)
+  if (Math.abs(a[crossKey] - b[crossKey]) < crossSize) fail(`${file}: 两个入口叠在一起`)
+  const mid = (a[crossKey] + b[crossKey]) / 2
+  if (Math.abs(mid - c[crossKey]) > 0.5) fail(`${file}: 入口没有以汇入节点为中心`)
+  if (c[crossKey] !== d[crossKey]) fail(`${file}: 汇入节点和后面的主流程不在一条直线`)
+  if (!(c[flowKey] > a[flowKey])) fail(`${file}: 汇入节点应在入口之后`)
+}
+check(process.argv[2], 'y', 'x', 190)
+check(process.argv[3], 'x', 'y', 58)
+EOF
+then
+  echo "ok   多个入口同排，并以汇入节点为中心"
+else
+  echo "FAIL 多入口没有同排居中"; failures=$((failures + 1))
+fi
+
 node <<'EOF' >"$OUT/lr-spec.json"
 const nodes = ['a','b','c','d','e'].map(id => ({ id, type: 'default', position: { x: 0, y: 0 }, data: { summary: id } }))
 const edge = (s, t, name, label) => ({ id: s + '_' + t, source: s, target: t, data: { relations: [{ name, label }] } })
