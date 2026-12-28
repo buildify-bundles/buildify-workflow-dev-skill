@@ -346,13 +346,33 @@ const DISPLAY_ONLY = new Set(['Space', 'Divider', 'Notice', 'Alert', 'Title', 'T
 
 const isField = item => item && typeof item === 'object' && typeof item.name === 'string' && item.uiComponent
 
-/** 表单里的 CredentialSelect 槽位：[{ slot, type, required }]。 */
+const NESTED_FIELDS = new Set(['Collection', 'Fixed'])
+
+/**
+ * 表单里的 CredentialSelect 槽位：[{ slot, path, type, required, when }]。
+ * slot 是字段名（spec 的 credentials 用它）；path 是写进 parameters 的路径。
+ * 新版 Webhook 把槽放进分组（jwt.jwtAuth），旧版在顶层（jwtAuth）。when 是显示条件，没有就是 null。
+ */
 export function credentialSlots(properties) {
   const slots = []
-  for (const prop of properties?.schema?.properties ?? []) {
-    if (prop?.uiComponent !== 'CredentialSelect') continue
-    slots.push({ slot: prop.name, type: prop.typeOptions?.credentialsType ?? null, required: prop.required === true })
+  const walk = (fields, prefix, when) => {
+    for (const prop of fields ?? []) {
+      if (!prop?.name || !prop.uiComponent) continue
+      const path = prefix ? `${prefix}.${prop.name}` : prop.name
+      const visibleWhen = prop.displayOptions ?? when ?? null
+      if (prop.uiComponent === 'CredentialSelect') {
+        slots.push({
+          slot: prop.name, path, type: prop.typeOptions?.credentialsType ?? null,
+          required: prop.required === true, when: visibleWhen,
+        })
+        continue
+      }
+      if (NESTED_FIELDS.has(prop.uiComponent)) {
+        walk((prop.options ?? []).filter(item => item?.name && item.uiComponent), path, visibleWhen)
+      }
+    }
   }
+  walk(properties?.schema?.properties, '', null)
   return slots
 }
 

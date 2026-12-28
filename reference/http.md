@@ -4,7 +4,7 @@
 
 ## 用 http 宏写入口
 
-spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答 + 每个节点就近的 500 应答」，下面的默认规则由脚本保证，不用自己逐个字段写：
+spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成「Webhook 触发器 + ValidateNode + 校验不通过的 400 应答 + 其他节点就近的 500 应答」，下面的默认规则由脚本保证，不用自己逐个字段写：
 
 ```json
 { "key": "api", "http": { "method": "GET", "path": "/orders/:id",
@@ -13,7 +13,7 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 
 之后的边从 `api` 出发就接在校验通过之后（`["api", "work"]`）。只有宏表达不了的入口（渠道回调触发器、一个触发器多个方法）才手写触发器节点。
 
-**每条路都要走到应答。** 响应模式是「Webhook 节点响应」时，引擎挂起连接等下游写回；哪条路走不到 `WebhookResponseNode`，调用方就挂到触发器 `timeout`（默认 5000 毫秒）再收到 504。宏默认给这条接口上每个没接的 `Failure`（校验规则写错、查库失败、JS 抛错等）就近接一份 500 应答，正文都是 `{ "code": 500, "message": "服务异常，请稍后重试" }`，要改写 `"onError": { …正文 }`。每个应答只接一条入边；`"errorShared": true`（整条接口共用一个 500 应答）会留下收口节点并报 WARNING，只在用户明确要求时写，汇报里说明。某个 Failure 要单独处理（如返回 409）就自己写那条边，宏不会覆盖。If / Switch 的分支等其他出口要自己接到对应应答，没接 build 会报 WARNING。不要把 `msg.error.message` 原样返回给调用方。
+**每条路都要走到应答。** 响应模式是「Webhook 节点响应」时，引擎挂起连接等下游写回；哪条路走不到 `WebhookResponseNode`，调用方就挂到触发器 `timeout`（默认 5000 毫秒）再收到 504。宏默认给这条接口上每个没接的 `Failure`（查库失败、JS 抛错等）就近接一份 500 应答，正文都是 `{ "code": 500, "message": "服务异常，请稍后重试" }`，要改写 `"onError": { …正文 }`。每个应答只接一条入边；`"errorShared": true`（整条接口共用一个 500 应答）会留下收口节点并报 WARNING，只在用户明确要求时写，汇报里说明。某个 Failure 要单独处理（如返回 409）就自己写那条边，宏不会覆盖。If / Switch 的分支等其他出口要自己接到对应应答，没接 build 会报 WARNING。不要把 `msg.error.message` 原样返回给调用方。
 
 ## 默认规则
 
@@ -42,7 +42,7 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 **默认校验入参，不合法不往下走。** 读库、调外部接口、改数据之前先校验，只校验下游真正用到的字段：
 
 - 字段路径不加 `msg.`：路径参数 `pathParams.id`、查询 `query.page`、请求体 `body.userId`。同一字段按「必填 → 类型 → 格式 / 范围」写多条，如 id 用 `pattern` 限成数字或 UUID、分页大小 `max` 封顶、状态用 `oneOf` 限定取值。可选字段加 `{ "skipIfMissing": true }`，必填不要加。
-- 400 应答正文带 `msg.output.errors`（每项有 `field`、`check`、`code`、`message`）。校验节点的 `Failure` 是规则本身写错（如正则不合法），宏把它就近接到一份 500 应答，不要当成 400。
+- 400 应答正文带 `msg.output.errors`（每项有 `field`、`check`、`code`、`message`）。**400 接哪个出口看目录**，宏会自己选：`ValidateNode` 只有 `Success` / `Failure` 时，不合法请求走 `Failure`（错误码 `VALIDATE_FAILED`），400 就接在 `Failure` 上，不要再给它接 500；目录里还有 `Invalid` 时 400 接 `Invalid`，`Failure`（规则写错，如正则不合法）另接 500。手写校验节点时同样先看 `catalog.mjs fetch` 列出的出口。
 - 下游照旧从 `msg.pathParams` / `msg.query` / `msg.body` 取入参，校验结果在 `msg.output`。
 - 不要用 `JsFunctionNode` 手写一套 if 代替校验；它表达不了的跨字段规则（如结束时间晚于开始时间）才在后面补 JS 或 If。
 - 只有用户明确说不需要，或接口确实没有入参（如「返回当前时间」）时写 `"validate": []`。汇报里列出校验了哪些字段、什么规则。
@@ -59,9 +59,9 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 node $S/trial.mjs flow.json -p "$PROJ" --worker "$WKR" -w "$WF" [--profile P]
 ```
 
-脚本按顺序做完：本机 / 内网地址预检 → 按 `project workers` 的 `accessUrls` 顺序测连接 → 后台 test-run 并向 `BASE/@test/<path>` 发正常请求（路径参数、必填字段按校验规则填示例值）→ 有校验节点时再发一条不合法请求，确认走 `Invalid`。请求体要按业务造时用 `--request '{"body":{…}}'`。
+脚本按顺序做完：本机 / 内网地址预检 → 按 `project workers` 的 `accessUrls` 顺序测连接 → 后台 test-run 并向 `BASE/@test/<path>` 发正常请求（路径参数、必填字段按校验规则填示例值）→ 有校验节点时再发一条不合法请求，确认被校验节点拦下。这只说明流程能跑通；**业务对不对用 `--cases cases.json` 核对**，每条用例发一次自己的请求，再比对节点出口和输出，写法见 [design.md](design.md)「验收用例」。只想换一条请求看看时用 `--request '{"body":{…}}'`。
 
 - **退出码 5（地址都不通或服务器离线）**：不要试跑，把输出里测过的地址和原因告诉用户，点选：我来填访问地址（选「其他」写上地址和端口，之后 `--base` 传入）/ 已处理，重新检测（推荐）/ 换一台服务器 / 先只保存草稿。「换一台」时新服务器还没绑定就先 `assign-workers`。用的不是控制台登记的地址时，汇报里提示到「节点管理」改访问地址。
 - **入站认证**：不要猜密钥、不要从凭证里取明文。请用户提供认证头后 `--header "Authorization: Bearer …"`，或加 `--manual`，脚本打印测试地址等用户自己调用。
 - 测试环境由引擎先回「消息已经接收到」，看不到业务正文，以节点结果为准。要看某个节点的输出用 `result.mjs test-run test-run.json --flow flow.json --node <id 或 summary> --path output.body`，不要把整份响应读进对话。
-- 按 [report.md](report.md)「试跑后」汇报，并写一句不合法请求是否被拦下。
+- 按 [report.md](report.md)「试跑后」汇报，并写上验收结果和不合法请求是否被拦下。

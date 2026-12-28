@@ -17,6 +17,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { printHelp } from './lib/help.mjs'
+import { pick } from './lib/run.mjs'
 
 const USAGE = 'usage: node scripts/result.mjs validate|test-run|deploy FILE [--flow flow.json] [--write-errors] [--node ID] [--path a.b] [--max N]\n'
 const CYCLE = /环|cycle/i
@@ -81,16 +82,6 @@ function truncate(value, max) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
   if (text == null) return String(value)
   return text.length > max ? `${text.slice(0, max)}\n…（共 ${text.length} 字符，已截断；用 --path 取一段或加大 --max）` : text
-}
-
-function pick(value, path) {
-  if (!path) return value
-  let current = value
-  for (const part of path.replace(/^msg\./, '').split('.').filter(Boolean)) {
-    if (current == null) return undefined
-    current = Array.isArray(current) && /^\d+$/.test(part) ? current[Number(part)] : current[part]
-  }
-  return current
 }
 
 function loadFlow(file) {

@@ -27,7 +27,7 @@
  *     "remove": ["n-旧节点", "n-a_n-b"]                        // 只在 --base 时用：删节点（连同它的边）或删边
  *   }
  *
- * HTTP 接口用 http 宏（推荐），一条展开成「Webhook 触发器 + ValidateNode + Invalid 出口的 400 应答 + 每个 Failure 就近的 500 应答」：
+ * HTTP 接口用 http 宏（推荐），一条展开成「Webhook 触发器 + ValidateNode + 校验不通过的 400 应答 + 其他节点 Failure 就近的 500 应答」：
  *   { "key": "api", "http": { "method": "GET", "path": "/orders/:id",
  *       "validate": ["pathParams.id",                          // 只写字段 = 必填
  *                    ["pathParams.id", "pattern", "^\\d+$"],    // [字段, 校验, 值]；校验: required notBlank type min max minLength maxLength pattern oneOf
@@ -38,6 +38,7 @@
  *       "errorShared": true,                                  // 可选；整条接口共用一个 500 应答（线会拉到主链尽头，报收口 WARNING）
  *       "parameters": { "timeout": 30000 } } }                // 可选，触发器的其他参数
  *   method 只写一个（GET 和 POST 各一个宏）；默认 responseMode=WebhookNode、CORS 关闭。确实没有入参写 "validate": []。
+ *   400 应答接哪个出口看目录：ValidateNode 有 Invalid 就接 Invalid（Failure 另接 500），只有 Success / Failure 就接 Failure。
  *   边从宏 key 出发（默认出口）时自动接在校验通过之后；宏生成的节点 key 是 <key>.validate、<key>.invalid、<key>.error。
  *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
  *
@@ -46,7 +47,8 @@
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
- * HTTP 接口有出口走不到 Webhook 响应（调用方会挂到超时）、收口节点、连线交叉（排版后按坐标估算）。
+ * HTTP 接口有出口走不到 Webhook 响应（调用方会挂到超时）、收口节点、连线交叉（排版后按坐标估算）、
+ * JS 里写了固定次数或 while 循环、手写入参必填校验（提示改用 If / Range / ValidateNode，确实是纯计算可以保留）。
  *
  * 收口节点 = 入边多于 1 条的 WebhookResponseNode，或入边全是 Failure 的节点。本次新建的收口节点默认按 perSource 拆开：
  * 除第一条入边外各克隆一份，并复制只有它能走到的下游。spec 写 "perSource": false 时保持共用并报 WARNING。
@@ -60,7 +62,7 @@
  *     还对不上（多颗且 summary 不同）才 ERROR，列出旧 id，要求写上 id，避免两颗同类型对调身份。
  *     参数按新节点重建，原来的边已随 remove 拆掉，要保留的边在 spec 里重写。改参数优先写旧 id、不要 remove。
  *   - http 宏在 --base 下按同一条接口链写回旧 id：宏上的 id，否则 path + method 唯一命中的触发器；
- *     再沿用它出边指向的校验节点、校验节点 Invalid 出口上的应答，以及这条链上仅有的一个 500 应答。
+ *     再沿用它出边指向的校验节点、校验节点上的 400 应答（接在 Invalid 或 Failure），以及这条链上仅有的一个 500 应答。
  *     不因为「画布上只有一个触发器」就占用它（那会覆盖另一条接口）。一个 id 只给一条链。
  *   - 切换节点类型：`{ "id": "n-旧id", "bundle": "…", "name": "新类型", "parameters": {…} }`（name 或包名与画布不同）→
  *     分配新的 n- id，按新类型表单重建 data（不合并旧参数），边的 source/target 与边 id 跟着改；旧 id 本张画布不再用，避开按 id 缓存的旧节点。
@@ -299,10 +301,12 @@ function stampHttpChain(flow, claimed, http, item, method, bundle, pushed) {
     claimed.add(validate.id)
     const validateSpec = pushed.get(`${item.key}.validate`)
     if (validateSpec) validateSpec.id = validate.id
-    const invalidHits = (flow.edges ?? [])
-      .filter(edge => edge.source === validate.id && (edge.data?.relations ?? []).some(rel => rel?.name === 'Invalid'))
+    const responsesOn = exit => (flow.edges ?? [])
+      .filter(edge => edge.source === validate.id && (edge.data?.relations ?? []).some(rel => rel?.name === exit))
       .map(edge => (flow.nodes ?? []).find(node => node.id === edge.target))
       .filter(node => node?.data?.name === 'WebhookResponseNode' && node.data?.bundleName === bundleName && !claimed.has(node.id))
+    const onInvalid = responsesOn('Invalid')
+    const invalidHits = onInvalid.length ? onInvalid : responsesOn('Failure').filter(node => responseStatus(node) !== 500)
     if (invalidHits.length === 1) {
       claimed.add(invalidHits[0].id)
       const invalidSpec = pushed.get(`${item.key}.invalid`)
@@ -324,8 +328,9 @@ function stampHttpChain(flow, claimed, http, item, method, bundle, pushed) {
 }
 
 /**
- * 把 `{ key, http: {...} }` 展开成触发器 + ValidateNode + Invalid 的 400 应答，并补两条边。
- * 返回 { nodes, edges, aliases }：aliases 把宏的 key 指到校验节点，后面的边从宏 key 出发（默认出口）时接在校验通过之后。
+ * 把 `{ key, http: {...} }` 展开成触发器 + ValidateNode + 校验不通过的 400 应答，并补两条边。
+ * 400 的边先写 Invalid 并记进 invalidEdges，连边时目录里没有 Invalid 再改接 Failure。
+ * 返回 { nodes, edges, aliases, … }：aliases 把宏的 key 指到校验节点，后面的边从宏 key 出发（默认出口）时接在校验通过之后。
  * flow 是 --base 的画布时，展开出的触发器、校验、400 和唯一的 500 沿用这条链上的旧 id。
  */
 function expandMacros(spec, report, flow = null) {
@@ -334,6 +339,7 @@ function expandMacros(spec, report, flow = null) {
   const aliases = new Map()
   const types = new Set()
   const errorTargets = []
+  const invalidEdges = new Set()
   const claimed = new Set()
   for (const item of spec.nodes) {
     if (!isObject(item) || !isObject(item.http)) {
@@ -413,7 +419,9 @@ function expandMacros(spec, report, flow = null) {
         },
         parent: item.parent,
       })
-      edges.push([item.key, validateKey], [validateKey, invalidKey, 'Invalid'])
+      const invalidEdge = [validateKey, invalidKey, 'Invalid']
+      invalidEdges.add(invalidEdge)
+      edges.push([item.key, validateKey], invalidEdge)
       aliases.set(item.key, validateKey)
       for (const name of ['ValidateNode', 'WebhookResponseNode']) types.add(`${splitBundle(bundle).bundleName}\0${name}`)
     } else if (http.validate === undefined) {
@@ -421,7 +429,31 @@ function expandMacros(spec, report, flow = null) {
     }
     stampHttpChain(flow, claimed, http, item, method, bundle, pushed)
   }
-  return { nodes, edges, aliases, types, errorTargets }
+  return { nodes, edges, aliases, types, errorTargets, invalidEdges }
+}
+
+/**
+ * 校验节点只有 Success / Failure 时，Failure 归 400 应答。
+ * 底稿按旧目录接过 Invalid → 400、Failure → 500 的，去掉失效的 Invalid，并把 Failure 从 500 应答上摘下来，免得一次失败写两个应答。
+ * 返回被摘空、又不归宏管的 500 应答 id，调用方删掉。
+ */
+function claimValidateFailure(flow, edgeById, source, target, macroErrorIds, byId) {
+  const orphans = []
+  for (const edge of flow.edges.filter(item => item.source === source)) {
+    const relations = edge.data?.relations ?? []
+    if (edge.target === target) {
+      edge.data.relations = relations.filter(rel => rel.name !== 'Invalid')
+      continue
+    }
+    const sink = byId.get(edge.target)
+    if (sink?.data?.name !== 'WebhookResponseNode' || responseStatus(sink) !== 500) continue
+    edge.data.relations = relations.filter(rel => rel.name !== 'Failure')
+    if (edge.data.relations.length) continue
+    flow.edges = flow.edges.filter(item => item !== edge)
+    edgeById.delete(edge.id)
+    if (!macroErrorIds.has(sink.id) && !flow.edges.some(item => item.target === sink.id)) orphans.push(sink.id)
+  }
+  return orphans
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +800,42 @@ function lintWrites(flow, report) {
   }
 }
 
+/** 去掉注释，字符串只留引号，避免文案和网址里的字样误报。 */
+function bareScript(code) {
+  return code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    part => (part.startsWith('/') ? ' ' : `${part[0]}${part[0]}`))
+}
+
+const FIXED_FOR = /\bfor\s*\(\s*(?:let|var)?\s*\w+\s*=\s*\d+\s*;\s*\w+\s*[<>]=?\s*\d+\s*;/
+const REJECTS = /^\s*\{?\s*(?:throw\b|return\s*\{[^}]*\b(?:code|errors?|message|msg|valid|ok|success)\s*:)/
+
+/** 脚本里直接取自请求的变量：msg.body.x、const body = msg.body、const { x } = msg.body。 */
+function requestRefs(script) {
+  const refs = ['msg\\.(?:body|query|pathParams|headers)\\b']
+  for (const [, name] of script.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*msg\.(?:body|query|pathParams|headers)\b/g)) refs.push(`${name}\\b`)
+  for (const [, names] of script.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*msg\.(?:body|query|pathParams|headers)\b/g)) {
+    for (const part of names.split(',')) {
+      const name = part.split('=')[0].split(':').pop().trim()
+      if (/^\w+$/.test(name)) refs.push(`${name}\\b`)
+    }
+  }
+  return refs.join('|')
+}
+
+/** JS 里做了现成节点能做的事：固定次数 / while 循环、手写入参必填校验。只提示。 */
+function lintScript(where, code, report) {
+  const script = bareScript(code)
+  if (/\bwhile\s*\(/.test(script) || FIXED_FOR.test(script)) {
+    report.warn(where, 'JS 里写了固定次数或 while 循环：每轮有业务动作用 IfNode 判断后连回去，只产生一串数字用 RangeNode（见 design.md「容易选错的场景」）；只要最终结果的纯计算、或用户点名用代码时可以保留')
+  }
+  const missing = new RegExp(`!\\s*(?:${requestRefs(script)})|(?:${requestRefs(script)})[\\w.?]*\\s*={2,3}\\s*(?:null|undefined|''|"")`)
+  for (const match of script.matchAll(/\bif\s*\(([^;{}]*?)\)(?=\s*(?:\{|throw\b|return\b))/g)) {
+    if (!missing.test(match[1]) || !REJECTS.test(script.slice(match.index + match[0].length))) continue
+    report.warn(where, 'JS 里手写了入参必填校验：改用 ValidateNode（http 宏写 validate）；只有它表达不了的跨字段规则才留在 JS')
+    return
+  }
+}
+
 /** 表达式写法的常见错误，按 uiComponent 判断。 */
 function lintExpressions(where, parameters, fields, report) {
   for (const [key, value] of Object.entries(parameters ?? {})) {
@@ -790,6 +858,7 @@ function lintExpressions(where, parameters, fields, report) {
     if (ui === 'CodeEditor' && field?.typeOptions?.enableExpression === false && !/\/\/|\/\*/.test(value)) {
       report.warn(where, `参数 ${key} 的脚本没有注释，按 expressions.md「JS 节点代码」分段写中文注释`)
     }
+    if (ui === 'CodeEditor' && field?.typeOptions?.enableExpression === false) lintScript(where, value, report)
   }
 }
 
@@ -826,7 +895,11 @@ function buildExecData(spec, lookup, report, useDefaults) {
     }
     if (info.type && value.type !== info.type) report.error(where, `凭证槽 ${slot} 的类型应为 ${info.type}，现在是 ${value.type}`)
     credentials = { ...credentials, [slot]: { type: value.type, name: value.name } }
-    parameters[slot] = { type: value.type, name: value.name }
+    const bound = { type: value.type, name: value.name }
+    if (info.path.includes('.')) {
+      const [group, name] = info.path.split('.')
+      parameters[group] = { ...(isObject(parameters[group]) ? parameters[group] : {}), [name]: bound }
+    } else parameters[info.path] = bound
   }
 
   for (const [name, field] of fields) {
@@ -840,8 +913,8 @@ function buildExecData(spec, lookup, report, useDefaults) {
     }
   }
   for (const [slot, info] of slots) {
-    const field = fields.get(slot)
-    if (!credentials?.[slot] && (!field || isVisible(field, parameters))) {
+    const visible = !info.when || isVisible({ displayOptions: info.when }, parameters)
+    if (!credentials?.[slot] && visible) {
       report.warn(where, `凭证槽 ${slot}（${info.type ?? '?'}）没绑定；用户选了「使用时再选」时正常（ship 加 --credentials-later），否则按「凭证」三选一`)
     }
   }
@@ -1349,7 +1422,22 @@ async function main() {
       report.error(where, `源节点 ${sourceNode.data?.name ?? source} 没有出口目录，先 catalog.mjs fetch 这个节点`)
       continue
     }
-    const names = edge.out ?? [pool.some(item => item.name === 'Success') ? 'Success' : pool[0].name]
+    let names = edge.out ?? [pool.some(item => item.name === 'Success') ? 'Success' : pool[0].name]
+    if (macro.invalidEdges.has(raw) && !pool.some(item => item.name === 'Invalid') && pool.some(item => item.name === 'Failure')) {
+      names = ['Failure']
+      const taken = (spec.edges ?? []).filter(item => item !== raw).map(normalizeEdge)
+        .find(item => resolve(item.from) === source && item.out?.includes('Failure'))
+      if (taken) {
+        report.error(where, `ValidateNode 只有 Success / Failure，校验不通过也走 Failure，已经接了 400 应答；去掉 spec 里 ${taken.from} → ${taken.to} 的 Failure，要改正文写 http.invalidBody`)
+        continue
+      }
+      const macroErrorIds = new Set(macro.errorTargets.map(item => keyToId.get(item.target)))
+      for (const id of claimValidateFailure(flow, edgeById, source, target, macroErrorIds, byId)) {
+        flow.nodes = flow.nodes.filter(node => node.id !== id)
+        byId.delete(id)
+        report.warn(where, `校验不通过现在走 Failure，已改接 400 应答；原来接在 Failure 上的 500 应答 ${id} 没有别的来源，已移除`)
+      }
+    }
     const id = `${source}_${target}`
     const kept = edgeById.get(id)
     const relations = kept ? kept.data.relations : []

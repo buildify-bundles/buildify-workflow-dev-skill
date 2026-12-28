@@ -3,7 +3,7 @@
  * 步骤 9 试跑一次跑完，输出 result.mjs 的摘要。
  *
  *   node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME]
- *        [--base URL] [--request JSON] [--invalid JSON | --no-invalid] [--header "Name: value"]… [--manual]
+ *        [--cases cases.json] [--base URL] [--request JSON] [--invalid JSON | --no-invalid] [--header "Name: value"]… [--manual]
  *
  * 普通流程（定时、手动等）：直接 test-run，结果存 flow.json 同目录的 test-run.json。
  *
@@ -14,22 +14,33 @@
  *   3. 后台起 test-run，向 BASE + /@test + 触发器 path 发正常请求。请求默认按触发器和 ValidateNode 规则生成
  *      （路径参数、必填字段填示例值）；--request '{"path":"/orders/1","query":{},"body":{},"headers":{}}' 覆盖。
  *   4. 画布里有 ValidateNode 时再试跑一次，发一条不合法请求（缺第一个必填字段或路径参数换成 abc），
- *      检查是否走了 Invalid、下游没执行。--invalid 指定这条请求，--no-invalid 跳过。
+ *      检查是否被校验节点拦下（走 Invalid；只有 Success / Failure 时走 Failure 且 output.valid=false）。--invalid 指定这条请求，--no-invalid 跳过。
  *   触发器开了入站认证：用 --header 传用户提供的认证头；没有就加 --manual，脚本打印测试地址并等用户自己调用。
  *   不要猜密钥，也不要从凭证里取明文。
  *
+ * --cases：按需求卡的验收用例核对业务结果（写法见 reference/design.md「验收用例」）。
+ *   [{ "name": "查到订单", "request": { "pathParams": { "id": "1001" } },
+ *      "expect": [{ "node": "查询订单", "exit": "Success", "path": "output.rowCount", "op": "gt", "value": 0 }],
+ *      "notRun": ["参数错误"] }]
+ *   node 写 summary 或 id；path 相对节点输出的 payload。op: eq ne gt gte lt lte contains exists notExists；
+ *   只写 path = exists，写了 value 没写 op = eq。输出有多条时有一条符合就算通过。
+ *   HTTP 流程每条用例各试跑一次（结果存 test-run-case-N.json），request 里写了的块（path / method / query / body / headers / pathParams）整块替换默认请求；
+ *   有用例已经被校验拦下时不再另发不合法请求。定时、手动等流程只跑一次，所有用例核对同一份结果，不能写 request。
+ *   测试环境不返回业务正文，核对的是节点出口和节点输出。不能和 --request 一起用。
+ *
  * 流程里有写库、发消息、调外部接口的节点时，试跑会真的执行，跑之前先和用户确认用测试数据还是真实环境。
  *
- * 退出码：0 试跑通过（有不合法请求时也已被拦下）；1 试跑没通过或不合法请求没被拦下；
+ * 退出码：0 试跑通过（有不合法请求时也已被拦下，有用例时全部符合）；1 试跑没通过、有用例不符合或不合法请求没被拦下；
  *         5 访问地址都不通（问用户：填地址 / 重新检测 / 换服务器 / 只保存草稿）；3 参数或 CLI 错误。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { CaseError, checkCase, loadCases } from './lib/cases.mjs'
 import { CatalogError, runCliPayload } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
 import { out, runScript, writeJson } from './lib/run.mjs'
 
-const USAGE = 'usage: node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME] [--base URL] [--request JSON] [--invalid JSON|--no-invalid] [--header "K: V"] [--manual]\n'
+const USAGE = 'usage: node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME] [--cases FILE] [--base URL] [--request JSON] [--invalid JSON|--no-invalid] [--header "K: V"] [--manual]\n'
 const LOCAL_HOST = /\b(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/
 
 function fail(message, code = 3) {
@@ -48,7 +59,7 @@ function parseJson(text, what) {
 function parseArgs(argv) {
   const args = {
     flow: null, project: null, worker: null, workflow: null, timeout: 60, profile: null, base: null,
-    request: null, invalid: null, noInvalid: false, headers: {}, manual: false,
+    cases: null, request: null, invalid: null, noInvalid: false, headers: {}, manual: false,
   }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -63,6 +74,7 @@ function parseArgs(argv) {
     else if (arg === '--timeout') args.timeout = Number(value()) || 60
     else if (arg === '--profile') args.profile = value()
     else if (arg === '--base') args.base = value().replace(/\/+$/, '')
+    else if (arg === '--cases') args.cases = value()
     else if (arg === '--request') args.request = parseJson(value(), '--request')
     else if (arg === '--invalid') args.invalid = parseJson(value(), '--invalid')
     else if (arg === '--no-invalid') args.noInvalid = true
@@ -77,6 +89,7 @@ function parseArgs(argv) {
     else fail(`多余的参数: ${arg}`)
   }
   if (!args.flow || !args.project || !args.worker) fail(`要有 flow.json、-p 和 --worker。${USAGE}`)
+  if (args.cases && args.request) fail('--cases 和 --request 不能一起用，请求写进用例的 request')
   if (!existsSync(args.flow)) fail(`找不到 ${args.flow}`)
   return args
 }
@@ -270,10 +283,57 @@ async function runOnce(args, file, info, base, request) {
   return { payload, sent }
 }
 
+/** 请求被校验节点拦下：走 Invalid；目录里没有 Invalid 时走 Failure 且 output.valid 为 false（规则写错的 Failure 没有 valid）。 */
 function invalidCaught(payload, info) {
   const nodes = payload?.data?.nodes ?? []
   const ids = new Set(info.validators.map(node => node.id))
-  return nodes.some(item => ids.has(item.nodeId) && (item.outputs ?? []).some(output => output.relation === 'Invalid'))
+  return nodes.some(item => ids.has(item.nodeId) && (item.outputs ?? [])
+    .some(output => output.relation === 'Invalid' || (output.relation === 'Failure' && output.payload?.output?.valid === false)))
+}
+
+const NOT_VERIFIED = '业务结果: 只确认能跑通，没有核对业务结果；按需求卡写 cases.json，加 --cases 再跑。'
+
+/** 发一条不合法请求，返回是否被拦下；构造不出反例时返回 null。 */
+async function tryInvalid(args, folder, info, base, request) {
+  const bad = args.invalid ? { request: args.invalid, why: '按 --invalid' } : invalidRequest(info, request)
+  if (!bad) {
+    out('不合法请求: 校验规则里没有能构造反例的必填字段或格式规则，跳过。')
+    return null
+  }
+  const second = await runOnce(args, join(folder, 'test-run-invalid.json'), info, base, { ...request, ...bad.request })
+  const caught = invalidCaught(second.payload, info)
+  out([`不合法请求（${bad.why}）: ${second.sent ?? ''}`,
+    caught ? '不合法请求: 已被校验节点拦下。' : '不合法请求: 没有被校验节点拦下，检查 ValidateNode 规则。'])
+  return caught
+}
+
+/** 逐条跑用例并核对，返回 { passed, caught }：caught 表示有用例已经被校验节点拦下。 */
+async function runCases(args, cases, flow, folder, info, base) {
+  const marks = []
+  let caught = false
+  let shared = null
+  let explained = false
+  for (const [index, item] of cases.entries()) {
+    const file = join(folder, info ? `test-run-case-${index + 1}.json` : 'test-run.json')
+    let result = shared
+    if (!result) {
+      const request = info ? { ...defaultRequest(info), ...(item.request ?? {}) } : {}
+      if (info && args.manual) out(`用例「${item.name}」请按这个请求调用: ${JSON.stringify(request)}`)
+      result = await runOnce(args, file, info, base, request)
+      if (!info) shared = result
+    }
+    if (info && invalidCaught(result.payload, info)) caught = true
+    const problems = checkCase(item, result.payload, flow)
+    marks.push(`${problems.length ? '✗' : '✓'} ${item.name}`)
+    out([`用例 ${index + 1}「${item.name}」: ${problems.length ? '不符合' : '符合'}`, result.sent ? `  ${result.sent}` : null, ...problems.map(text => `  - ${text}`)])
+    if (problems.length && (info || !explained)) {
+      out(runScript('result.mjs', ['test-run', file, '--flow', args.flow]).output)
+      explained = true
+    }
+  }
+  const passed = marks.filter(mark => mark.startsWith('✓')).length
+  out(`验收: ${marks.join('；')}（${passed}/${marks.length} 符合）`)
+  return { passed: passed === marks.length, caught }
 }
 
 async function main() {
@@ -281,6 +341,7 @@ async function main() {
   const flow = JSON.parse(readFileSync(args.flow, 'utf8'))
   const folder = dirname(args.flow)
   const info = analyse(flow)
+  const cases = args.cases ? loadCases(args.cases, flow, { http: Boolean(info) }) : null
   const lines = []
 
   const local = localHostWarnings(flow)
@@ -319,6 +380,14 @@ async function main() {
     lines.push(`访问地址: ${base}${base !== list[0] ? `（控制台登记的 ${list[0]} 不通，提示用户到「节点管理」改访问地址）` : ''}`)
   }
 
+  if (cases) {
+    out(lines)
+    const { passed, caught } = await runCases(args, cases, flow, folder, info, base)
+    if (!passed) process.exit(1)
+    if (!info || !info.validators.length || args.noInvalid || args.manual || caught) return
+    process.exit(await tryInvalid(args, folder, info, base, defaultRequest(info)) === false ? 1 : 0)
+  }
+
   const request = info ? { ...defaultRequest(info), ...(args.request ?? {}) } : null
   const file = join(folder, 'test-run.json')
   const first = await runOnce(args, file, info, base, request ?? {})
@@ -328,14 +397,10 @@ async function main() {
   out(summary.output)
   if (summary.status !== 0) process.exit(1)
 
+  if (info && invalidCaught(first.payload, info)) out('注意: 这条正常请求被校验节点拦下了，下游没执行；用 --request 或 --cases 给一条合法的请求再跑。')
+  out(NOT_VERIFIED)
   if (!info || !info.validators.length || args.noInvalid || args.manual) return
-  const bad = args.invalid ? { request: args.invalid, why: '按 --invalid' } : invalidRequest(info, request)
-  if (!bad) return out('不合法请求: 校验规则里没有能构造反例的必填字段或格式规则，跳过。')
-  const second = await runOnce(args, join(folder, 'test-run-invalid.json'), info, base, { ...request, ...bad.request })
-  const caught = invalidCaught(second.payload, info)
-  out([`不合法请求（${bad.why}）: ${second.sent ?? ''}`,
-    caught ? '不合法请求: 已被拦下，走了 Invalid 出口。' : '不合法请求: 没有走 Invalid 出口，检查 ValidateNode 规则。'])
-  process.exit(caught ? 0 : 1)
+  if (await tryInvalid(args, folder, info, base, request) === false) process.exit(1)
 }
 
-main().catch(error => fail(error instanceof CatalogError ? error.message : error.stack))
+main().catch(error => fail(error instanceof CatalogError || error instanceof CaseError ? error.message : error.stack))

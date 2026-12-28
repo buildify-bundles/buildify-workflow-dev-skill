@@ -92,10 +92,11 @@ BASE=https://gitee.com/buildify/buildify-workflow-dev-skill/raw/main
 for f in SKILL.md README.md install.md version.json reference/cli.md reference/flow-json.md reference/expressions.md \
          reference/recipes.md reference/comment-node.md reference/report.md reference/missing-bundle.md \
          reference/layout-manual.md reference/credentials.md reference/http.md reference/workspace.md \
-         reference/data-consistency.md reference/alerts.md reference/update.md \
+         reference/data-consistency.md reference/alerts.md reference/update.md reference/design.md \
          scripts/layout.mjs scripts/check.mjs scripts/catalog.mjs scripts/build.mjs scripts/result.mjs \
          scripts/draft.mjs scripts/prepare.mjs scripts/ship.mjs scripts/trial.mjs scripts/release.mjs \
          scripts/update-check.mjs scripts/lib/catalog-store.mjs scripts/lib/help.mjs scripts/lib/run.mjs \
+         scripts/lib/readability.mjs scripts/lib/cases.mjs \
          scripts/vendor/dagre.min.js scripts/vendor/dagre.LICENSE; do
   mkdir -p "$DEST/$(dirname "$f")" && curl -fsSL --max-time 60 "$BASE/$f" -o "$DEST/$f" || echo "下载失败 $f"
 done
@@ -110,10 +111,11 @@ grep -E '^name: buildify-workflow-dev$' "$DEST/SKILL.md"
 for f in version.json reference/cli.md reference/flow-json.md reference/expressions.md reference/recipes.md \
          reference/comment-node.md reference/report.md reference/missing-bundle.md \
          reference/layout-manual.md reference/credentials.md reference/http.md reference/workspace.md \
-         reference/data-consistency.md reference/alerts.md reference/update.md \
+         reference/data-consistency.md reference/alerts.md reference/update.md reference/design.md \
          scripts/layout.mjs scripts/check.mjs scripts/catalog.mjs scripts/build.mjs scripts/result.mjs \
          scripts/draft.mjs scripts/prepare.mjs scripts/ship.mjs scripts/trial.mjs scripts/release.mjs \
          scripts/update-check.mjs scripts/lib/catalog-store.mjs scripts/lib/help.mjs scripts/lib/run.mjs \
+         scripts/lib/readability.mjs scripts/lib/cases.mjs \
          scripts/vendor/dagre.min.js; do test -f "$DEST/$f" || echo "缺少 $f"; done
 ```
 
@@ -204,10 +206,11 @@ buildify --json key test
 
 接下来我会：
 
-1. 查本工作区装了哪些软件包和节点，生成画布并自动排版，校验后保存草稿
-2. 只问还缺的：项目、服务器、访问凭证，都是点选
-3. 试跑，HTTP 接口会先测服务器访问地址通不通
-4. 确认版本号后发布，用表格汇报结果和访问地址
+1. 先把需求整理成一张短卡片：目标、规则、数据、异常、验收，能查到的自己查
+2. 只问还缺的：影响结果的业务规则，以及项目、服务器、访问凭证，尽量都是点选
+3. 按业务步骤选节点，生成画布并自动排版，校验后保存草稿
+4. 试跑，按验收用例核对结果；HTTP 接口会先测服务器访问地址通不通
+5. 确认版本号后发布，用表格汇报结果和访问地址
 
 默认：画布竖排；不写接口文档和批注（接口的访问地址写在汇报里）；只有特别复杂的流程才按功能模块分组；试跑通过后发布。想改就在需求里说，比如「横排」「写一份接口文档」「按模块分组」「只保存草稿」。没有对应节点时，我会先给出开发方案，你确认后自动开发、发布，再接着编排。
 ```

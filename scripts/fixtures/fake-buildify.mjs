@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// smoke.sh 用的假 buildify：把参数记到 $FAKE_CLI_LOG，按 bundle nodes / schema / doc 返回固定数据。
-import { appendFileSync, readFileSync } from 'node:fs'
+// smoke.sh 用的假 buildify：把参数记到 $FAKE_CLI_LOG，按 bundle nodes / schema / doc 返回固定数据；
+// project workers 返回 $FAKE_BASE_FILE 里的地址；workflow test-run 沿画布走一遍，HTTP 流程等 fake-worker 收到请求再走。
+import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -20,6 +21,46 @@ else if (argv[0] === 'bundle' && argv[1] === 'schema') {
 } else if (argv[0] === 'bundle' && argv[1] === 'doc') {
   const content = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'doc.md'), 'utf8')
   reply({ bundleName, bundleVersion, content })
+} else if (argv[0] === 'project' && argv[1] === 'workers') {
+  reply([{ workerId: 'wkr_1', workerName: 'fake', isOnline: true, accessUrls: [readFileSync(process.env.FAKE_BASE_FILE, 'utf8')] }])
+} else if (argv[0] === 'workflow' && argv[1] === 'test-run') {
+  reply(await testRun(JSON.parse(readFileSync(option('-f'), 'utf8'))))
 } else {
   process.stdout.write(JSON.stringify({ ok: false, code: 2, msg: `假 buildify 不支持: ${argv.join(' ')}`, data: null }))
+}
+
+/** 校验节点只认 pathParams.id 是不是数字；JS 节点固定输出 { id, count: 3 }；其余节点原样往下传。 */
+async function testRun(flow) {
+  const trigger = flow.nodes.find(item => item.data?.isTrigger)
+  let message = {}
+  if (trigger.data.name === 'WebhookTriggerNode') {
+    const file = process.env.FAKE_REQUEST
+    for (let wait = 0; !existsSync(file); wait++) {
+      if (wait > 150) return { success: false, reason: 'timeout', nodes: [] }
+      await new Promise(done => setTimeout(done, 100))
+    }
+    const request = JSON.parse(readFileSync(file, 'utf8'))
+    rmSync(file)
+    message = { ...request, pathParams: { id: request.path.split('/').pop() } }
+  }
+  const nodes = []
+  const queue = [[trigger, message]]
+  while (queue.length) {
+    const [current, input] = queue.shift()
+    let relation = 'Success'
+    let payload = input
+    if (current.data.name === 'ValidateNode') {
+      const valid = /^\d+$/.test(input.pathParams.id)
+      const exits = flow.edges.filter(edge => edge.source === current.id).flatMap(edge => edge.data.relations.map(item => item.name))
+      if (!valid) relation = exits.includes('Invalid') ? 'Invalid' : 'Failure'
+      payload = { ...input, output: { valid, errors: valid ? [] : [{ field: 'pathParams.id' }] } }
+    } else if (current.data.name === 'JsFunctionNode') payload = { id: input.pathParams?.id ?? null, count: 3 }
+    nodes.push({ nodeId: current.id, status: 'completed', outputs: [{ relation, payload }] })
+    for (const edge of flow.edges) {
+      if (edge.source === current.id && edge.data.relations.some(item => item.name === relation)) {
+        queue.push([flow.nodes.find(item => item.id === edge.target), payload])
+      }
+    }
+  }
+  return { success: true, reason: 'completed', nodes }
 }

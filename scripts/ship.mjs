@@ -69,7 +69,8 @@ async function pendingCredentials(validation, args) {
   const pending = []
   for (const issue of issues) {
     const data = byId.get(issue.nodeId)?.data
-    const slot = /^data\.(?:parameters|credentials)\.([^.]+)$/.exec(issue.path ?? '')?.[1]
+    const slot = /^data\.(?:parameters|credentials)\.(?:[^.]+)\.([^.]+)$/.exec(issue.path ?? '')?.[1]
+      ?? /^data\.(?:parameters|credentials)\.([^.]+)$/.exec(issue.path ?? '')?.[1]
     if (!data?.bundleName || !slot) return null
     const version = await fetchBundle({ dir, bundleName: data.bundleName, version: data.bundleVersion, nodes: [data.name], profile: args.profile })
     const slots = credentialSlots(loadNodeFile(dir, data.bundleName, version, data.name, 'properties'))

@@ -45,7 +45,8 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 
 | 文件 | 内容 |
 |---|---|
-| `SKILL.md` | 主入口（约 120 行）：编排清单、省 token 规则、按任务读取、脚本速查、spec 规则、缺软件包或节点时的处理、校验、发布 |
+| `SKILL.md` | 主入口（约 130 行）：编排清单、省 token 规则、按任务读取、脚本速查、spec 规则、缺软件包或节点时的处理、校验、发布 |
+| `reference/design.md` | 需求卡、业务步骤怎么选节点、容易选错的场景、验收用例 |
 | `reference/workspace.md` | 密钥、工作区、项目、流程、服务器的选择与切换（配合 `prepare.mjs`），把流程复制到别的项目 |
 | `reference/recipes.md` | spec 骨架：定时拉取推送、HTTP 接口（http 宏）、条件分支、改已有（`draft.mjs`）、分组与多段、事务与幂等 |
 | `reference/data-consistency.md` | 写数据的流程：事务、并发条件更新、跨系统补偿、幂等 |
@@ -63,15 +64,15 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 | `install.md` | 把 `buildify-workflow-dev` 装到各客户端 skills 目录 |
 | `scripts/prepare.mjs` | 步骤 1–3 一次跑完：并行查密钥、版本、工作区、项目、服务器、凭证、同名流程；`--pin` 写 `.buildify-project` 固定项目 |
 | `scripts/catalog.mjs` | `find` 多关键词搜包；`fetch` 拉节点目录、表单、出口存进持久缓存并打印摘要（`--hints` 带字段说明）；`doc` 整份文档缓存后按 `--node` / `--section` 只打印一节；`cache [--clear]` 查看或清理缓存。`node scripts/catalog.mjs fetch -b buildify/core -n HttpRequestNode,JsFunctionNode` |
-| `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库）；`--base` 改已有草稿。格式看 `node scripts/build.mjs --help` |
+| `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库、JS 里写循环或必填校验）；`--base` 改已有草稿。格式看 `node scripts/build.mjs --help` |
 | `scripts/draft.mjs` | 把 `get-draft` 输出整理成 spec 视图（节点 id、改过的参数、边），改已有流程时代替读原始画布 |
 | `scripts/ship.mjs` | check → validate → 新建（可选）→ save-draft，一步完成 |
-| `scripts/trial.mjs` | 试跑；HTTP 流程自动测访问地址、发正常和不合法两条请求 |
+| `scripts/trial.mjs` | 试跑；HTTP 流程自动测访问地址、发正常和不合法两条请求；`--cases cases.json` 按验收用例核对节点出口和输出 |
 | `scripts/release.mjs` | 生成默认版本号；deploy --wait 并打印发布摘要 |
 | `scripts/layout.mjs` | 排版脚本。`node scripts/layout.mjs flow.json [--direction TB\|LR] [--group <分组 id>] [-o out.json] [--check]` |
 | `scripts/check.mjs` | 保存前检查：一对节点一条边、边 `id`、出口数组与 `name` / `label`、节点图标对照目录。`node scripts/check.mjs flow.json --fetch [--fix]` |
 | `scripts/result.mjs` | 整理 validate / test-run / deploy 的输出，写回顶层 `errors`。`node scripts/result.mjs validate validate.json --flow flow.json --write-errors` |
-| `scripts/lib/catalog-store.mjs`、`scripts/lib/help.mjs`、`scripts/lib/run.mjs` | 目录缓存与 CLI 调用、`--help` 输出、脚本互相调用，上面几个脚本共用 |
+| `scripts/lib/catalog-store.mjs`、`scripts/lib/help.mjs`、`scripts/lib/run.mjs`、`scripts/lib/readability.mjs`、`scripts/lib/cases.mjs` | 目录缓存与 CLI 调用、`--help` 输出、脚本互相调用、收口与交叉检查、验收用例核对，上面几个脚本共用 |
 | `version.json`、`scripts/update-check.mjs` | 版本号与更新检查：对比本地和仓库 `main` 上的 `version.json`，有新版本时 Agent 提示一句。`node scripts/update-check.mjs [--force]` |
 | `scripts/smoke.sh`、`scripts/fixtures/` | 离线冒烟测试：`bash scripts/smoke.sh`（改脚本后跑） |
 | `scripts/vendor/` | 内置的 `@dagrejs/dagre` 1.1.4（MIT，见 `dagre.LICENSE`），脚本不用 `npm install` |
@@ -125,4 +126,18 @@ raw.githubusercontent 有约 5 分钟 CDN 缓存，加上本地 24 小时缓存�
 - 「把『订单查询』试跑一下，没问题就发布」
 - 「换到『生产项目』再建一条」「把『订单查询』复制到『生产项目』」
 
-Agent 会查节点、写一份简表交给脚本生成并排版画布、校验、保存草稿、试跑，确认版本号后发布，只在服务器、凭证缺的时候让你点选。新建流程时每次都会让你点选项目（上次用的排第一），本机存了多个工作区的密钥时选项写成「工作区 / 项目」（工作区用控制台里的名称），不会默认建到当前工作区；创建前会说明建到哪个工作区和项目。要换项目或工作区直接说「换到 X 项目」「换到 emag 工作区」。默认竖排、不写接口文档和批注、只有特别复杂的流程才按功能模块分组、试跑通过后发布；要改就在需求里说「横排」「写一份接口文档」「按模块分组」「只保存草稿」。
+### 需求怎么写效果更好
+
+一句话也能做，但下面几样写得越清楚，来回越少、节点越准：
+
+- **规则和边界**：什么条件走哪条路，查不到、重复提交、库存不足时怎么办
+- **数据从哪来**：表名和字段、接口文档链接或样例返回；在有代码和建表语句的仓库里打开对话，Agent 会自己去看
+- **失败怎么处理**：要不要告警、发到哪，要不要重试或补偿
+- **一两个例子**：给什么输入，应该得到什么结果，Agent 会拿它当验收用例；最好附一条测试数据
+- **指定做法**：想用或不想用某个节点直接说，如「循环用普通节点连，不要写代码」
+
+例如：「做 `POST /orders` 下单接口，表是 `stock(sku_id, qty)` 和 `orders(order_no, sku_id, qty, status)`。库存不够返回 409；同一订单号重复提交返回原订单，不重复扣库存。用 sku 1、数量 2 测试。」
+
+### Agent 会怎么做
+
+Agent 先把需求整理成一张短卡片（目标、规则、数据、异常、验收），再按业务步骤选节点，写一份简表交给脚本生成并排版画布、校验、保存草稿，按验收用例试跑，确认版本号后发布，只在影响结果的规则、服务器、凭证缺的时候问你。新建流程时每次都会让你点选项目（上次用的排第一），本机存了多个工作区的密钥时选项写成「工作区 / 项目」（工作区用控制台里的名称），不会默认建到当前工作区；创建前会说明建到哪个工作区和项目。要换项目或工作区直接说「换到 X 项目」「换到 emag 工作区」。默认竖排、不写接口文档和批注、只有特别复杂的流程才按功能模块分组、试跑通过后发布；要改就在需求里说「横排」「写一份接口文档」「按模块分组」「只保存草稿」。

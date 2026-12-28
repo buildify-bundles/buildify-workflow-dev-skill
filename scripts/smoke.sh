@@ -5,7 +5,8 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FIX="$HERE/fixtures"
 OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
+WORKER_PID=""
+trap '[ -n "$WORKER_PID" ] && kill "$WORKER_PID" 2>/dev/null; rm -rf "$OUT"' EXIT
 export BUILDIFY_CATALOG_DIR="$OUT/cache"
 failures=0
 
@@ -879,5 +880,163 @@ console.log([r.checked,r.updateAvailable,r.required,r.notes.length>0].join(','))
 check_update "update-check 有新版本" version-newer.json "url,true,false,true"
 check_update "update-check 低于 minVersion" version-required.json "url,true,true,true"
 check_update "update-check 取不到不报错" missing.json "failed,false,false,false"
+
+# 校验节点只有 Success / Failure 的目录：400 接 Failure，不再给校验节点接 500
+cp -R "$FIX/catalog" "$OUT/catalog2"
+node - "$OUT/catalog2/buildify__core@1.0.0.ValidateNode.relations.json" <<'EOF'
+const fs = require('node:fs')
+const doc = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+doc.data.schema = doc.data.schema.filter(item => item.name !== 'Invalid')
+fs.writeFileSync(process.argv[2], JSON.stringify(doc))
+EOF
+cat >"$OUT/assert-two.cjs" <<'EOF'
+const fs = require('node:fs')
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const flow = read(process.argv[2])
+const fail = message => { console.error(message); process.exit(1) }
+const check = flow.nodes.find(node => node.data?.name === 'ValidateNode')
+const status = node => node?.data?.parameters?.options?.responseStatusCode
+const exits = flow.edges.filter(edge => edge.source === check.id)
+  .map(edge => `${edge.data.relations.map(item => item.name).join('+')}:${status(flow.nodes.find(node => node.id === edge.target)) ?? 200}`).sort()
+if (exits.join(',') !== 'Failure:400,Success:200') fail(`校验节点的出口接成了 ${exits.join(',')}`)
+if (flow.nodes.some(node => status(node) === 500)) fail('多出一个没有来源的 500 应答')
+if (process.argv[3]) {
+  const old = read(process.argv[3])
+  const bad = old.nodes.find(node => status(node) === 400)
+  if (!flow.nodes.some(node => node.id === bad.id) || !old.nodes.some(node => node.id === check.id)) fail('校验或 400 应答换了 id')
+}
+EOF
+expect 0 "两个出口：build 展开 http 宏" node "$HERE/build.mjs" "$FIX/http-spec.json" -o "$OUT/two-exit.json" --dir "$OUT/catalog2"
+if grep -qE "^(WARNING|ERROR)" "$OUT/last.log"; then echo "FAIL 两个出口时不应有提示"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1)); fi
+expect 0 "两个出口：400 接 Failure" node "$OUT/assert-two.cjs" "$OUT/two-exit.json"
+expect 0 "两个出口：check 对照目录" node "$HERE/check.mjs" "$OUT/two-exit.json" --catalog-dir "$OUT/catalog2"
+expect 0 "旧底稿迁到两个出口" node "$HERE/build.mjs" "$OUT/http-edit.json" --base "$OUT/http.json" -o "$OUT/two-moved.json" --dir "$OUT/catalog2" --no-layout
+expect 0 "迁移后 id 不变、没有多余应答" node "$OUT/assert-two.cjs" "$OUT/two-moved.json" "$OUT/http.json"
+expect 0 "两个出口：再改一次" node "$HERE/build.mjs" "$OUT/http-edit.json" --base "$OUT/two-moved.json" -o "$OUT/two-again.json" --dir "$OUT/catalog2" --no-layout
+expect 0 "再改一次仍不变" node "$OUT/assert-two.cjs" "$OUT/two-again.json" "$OUT/two-moved.json"
+
+# JS 误用提示：循环和手写必填校验要提示，遍历数组、补默认值不提示
+js_lint() {
+  local name="$1" want="$2" got=""
+  CODE="$3" node -e '
+process.stdout.write(JSON.stringify({ nodes: [{ key: "a", bundle: "buildify/core", name: "JsFunctionNode", summary: "计算",
+  parameters: { code: "// 入参：msg；出参：对象\n\n// --- 1. 处理 ---\n" + process.env.CODE } }], edges: [] }))' >"$OUT/js-lint.json"
+  node "$HERE/build.mjs" "$OUT/js-lint.json" -o "$OUT/js-lint-out.json" --dir "$FIX/catalog" --no-layout >"$OUT/last.log" 2>&1
+  if [ ! -s "$OUT/js-lint-out.json" ]; then got="没生成"; fi
+  if grep -q "固定次数或 while 循环" "$OUT/last.log"; then got="${got}loop"; fi
+  if grep -q "手写了入参必填校验" "$OUT/last.log"; then got="${got}required"; fi
+  rm -f "$OUT/js-lint-out.json"
+  if [ "$got" = "$want" ]; then echo "ok   JS 提示：$name"; else
+    echo "FAIL JS 提示：${name}（得到 ${got:-无}，期望 ${want:-无}）"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1)); fi
+}
+js_lint "固定次数循环" loop 'let sum = 0; for (let i = 1; i <= 100; i++) { sum += i } return { sum };'
+js_lint "while 循环" loop 'let n = 0; while (n < 5) { n++ } return { n };'
+js_lint "手写必填校验" required 'const body = msg.body; if (!body.name) { return { code: 400, message: "缺 name" } } return { name: body.name };'
+js_lint "遍历数组不提示" "" 'let sum = 0; for (let i = 0; i < msg.items.length; i++) { sum += msg.items[i] } return { sum };'
+js_lint "字符串里的 while 不提示" "" 'return { text: "while (x)" };'
+js_lint "补默认值不提示" "" 'let size = msg.query.size; if (!size) { size = 20 } return { size };'
+
+# 验收用例：假 buildify 沿画布走一遍，假服务器收 HTTP 请求
+export FAKE_REQUEST="$OUT/request.json" FAKE_BASE_FILE="$OUT/base.txt"
+node "$FIX/fake-worker.mjs" &
+WORKER_PID=$!
+disown "$WORKER_PID"
+for _ in $(seq 50); do [ -s "$FAKE_BASE_FILE" ] && break; sleep 0.1; done
+trial() { PATH="$OUT/bin:$PATH" node "$HERE/trial.mjs" "$@" -p prj_1 --worker wkr_1 --timeout 15; }
+says() {
+  if grep -qF "$1" "$OUT/last.log"; then echo "ok   输出「$1」"; else echo "FAIL 没有输出「$1」"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1)); fi
+}
+runs() {
+  local got
+  got="$(grep -c 'workflow test-run' "$FAKE_CLI_LOG")"
+  if [ "$got" = "$1" ]; then echo "ok   $2"; else echo "FAIL ${2}（试跑了 $got 次，期望 $1）"; failures=$((failures + 1)); fi
+}
+cat >"$OUT/timer.json" <<EOF
+{"nodes":[
+  {"key":"cron","bundle":"buildify/core","name":"SchedulerNode","summary":"每天8点","parameters":{"triggerType":"daily","triggerHours":8}},
+  {"key":"a","bundle":"buildify/core","name":"JsFunctionNode","summary":"统计","parameters":{"code":"$JS"}},
+  {"key":"b","bundle":"buildify/core","name":"JsFunctionNode","summary":"告警","parameters":{"code":"$JS"}}
+],"edges":[["cron","a"],["a","b","Failure"]]}
+EOF
+expect 0 "定时流程画布" node "$HERE/build.mjs" "$OUT/timer.json" -o "$OUT/timer-flow.json" --dir "$FIX/catalog"
+echo '[{"name":"统计出 3 条","expect":[{"node":"统计","exit":"Success","path":"count","value":3},{"node":"统计","path":"count","op":"gte","value":1}],"notRun":["告警"]}]' >"$OUT/timer-ok.json"
+echo '[{"name":"统计出 5 条","expect":[{"node":"统计","path":"count","value":5}]},{"name":"走了告警","expect":[{"node":"告警"}]},{"name":"没告警","notRun":["告警"]}]' >"$OUT/timer-bad.json"
+echo '[{"name":"写错了","request":{},"expect":[{"node":"不存在"},{"node":"统计","path":"count","op":"like","value":1}]}]' >"$OUT/timer-typo.json"
+expect 0 "用例符合退出 0" trial "$OUT/timer-flow.json" --cases "$OUT/timer-ok.json"
+says "验收: ✓ 统计出 3 条（1/1 符合）"
+: >"$FAKE_CLI_LOG"
+expect 1 "用例不符合退出 1" trial "$OUT/timer-flow.json" --cases "$OUT/timer-bad.json"
+says "「统计」的 count 应该等于 5，实际是 3"
+says "「告警」应该执行，实际没执行到"
+says "验收: ✗ 统计出 5 条；✗ 走了告警；✓ 没告警（1/3 符合）"
+runs 1 "非 HTTP 流程只试跑一次"
+: >"$FAKE_CLI_LOG"
+expect 3 "用例写错退出 3" trial "$OUT/timer-flow.json" --cases "$OUT/timer-typo.json"
+says "画布里没有节点「不存在」"
+says "不认识的 op like"
+says "request 不生效"
+runs 0 "用例写错时没有试跑"
+expect 0 "不带用例照常试跑" trial "$OUT/timer-flow.json"
+says "只确认能跑通"
+
+cat >"$OUT/http-cases.json" <<'EOF'
+[{"name":"查到订单","request":{"pathParams":{"id":"1001"}},"expect":[{"node":"返回结果","path":"pathParams.id","value":"1001"}],"notRun":["参数错误"]},
+ {"name":"编号不合法被拦下","request":{"pathParams":{"id":"abc"}},"expect":[{"node":"参数错误"}],"notRun":["返回结果"]}]
+EOF
+: >"$FAKE_CLI_LOG"
+expect 0 "HTTP 用例全部符合" trial "$OUT/two-exit.json" --cases "$OUT/http-cases.json"
+says "验收: ✓ 查到订单；✓ 编号不合法被拦下（2/2 符合）"
+runs 2 "用例已覆盖不合法请求时不再另发"
+expect 0 "HTTP 试跑认 Failure 拦截" trial "$OUT/two-exit.json"
+says "不合法请求: 已被校验节点拦下"
+expect 0 "HTTP 试跑认 Invalid 拦截" trial "$OUT/http.json"
+says "不合法请求: 已被校验节点拦下"
+
+# 新版 Webhook 把入站凭证放进分组：spec 仍写 jwtAuth，画布写到 parameters.jwt.jwtAuth
+cp -R "$FIX/catalog" "$OUT/catalog3"
+node - "$OUT/catalog3/buildify__core@1.0.0.WebhookTriggerNode.properties.json" <<'EOF'
+const fs = require('node:fs')
+const doc = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const props = doc.data.schema.properties
+const take = name => {
+  const index = props.findIndex(item => item.name === name)
+  return props.splice(index, 1)[0]
+}
+const basic = take('httpBasicAuth')
+const apiKey = take('apiKey')
+const jwt = take('jwtAuth')
+const at = props.findIndex(item => item.name === 'authType')
+props.splice(at + 1, 0,
+  { name: 'httpBasic', label: 'HTTP Basic', uiComponent: 'Fixed', displayOptions: { show: { authType: ['httpBasic'] } }, options: [basic] },
+  { name: 'apiKeyAuth', label: 'API Key', uiComponent: 'Fixed', displayOptions: { show: { authType: ['apiKey'] } }, options: [apiKey] },
+  { name: 'jwt', label: 'JWT', uiComponent: 'Fixed', displayOptions: { show: { authType: ['jwtAuth'] } }, options: [jwt] })
+fs.writeFileSync(process.argv[2], JSON.stringify(doc))
+EOF
+expect 0 "分组凭证：catalog 仍列出 jwtAuth" node "$HERE/catalog.mjs" show -b buildify/core -n WebhookTriggerNode --dir "$OUT/catalog3"
+if grep -q "jwtAuth → JwtAuth" "$OUT/last.log"; then echo "ok   分组里的 jwtAuth 仍算凭证槽"; else
+  echo "FAIL 分组凭证没出现在摘要里"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1)); fi
+cat >"$OUT/jwt-spec.json" <<'EOF'
+{"nodes":[
+  {"key":"api","http":{"method":"GET","path":"/me","auth":"jwtAuth","validate":[]},
+    "credentials":{"jwtAuth":{"type":"JwtAuth","name":"测试JWT"}}},
+  {"key":"reply","bundle":"buildify/core","name":"WebhookResponseNode","summary":"返回结果"}
+],"edges":[["api","reply"]]}
+EOF
+expect 0 "分组凭证：build 绑定 jwtAuth" node "$HERE/build.mjs" "$OUT/jwt-spec.json" -o "$OUT/jwt-flow.json" --dir "$OUT/catalog3" --no-layout
+if grep -qE "没有凭证槽|凭证槽 jwtAuth" "$OUT/last.log"; then
+  echo "FAIL 分组凭证没绑上"; sed 's/^/     /' "$OUT/last.log"; failures=$((failures + 1))
+else
+  echo "ok   分组凭证没有未绑定提示"
+fi
+if node -e "
+const flow=require('$OUT/jwt-flow.json');
+const hook=flow.nodes.find(n=>n.data?.name==='WebhookTriggerNode');
+const cred=hook.data.credentials?.jwtAuth;
+const nested=hook.data.parameters?.jwt?.jwtAuth;
+process.exit(cred?.name==='测试JWT' && nested?.name==='测试JWT' && !hook.data.parameters.jwtAuth ? 0 : 1)"; then
+  echo "ok   凭证写进 credentials.jwtAuth 和 parameters.jwt.jwtAuth"
+else
+  echo "FAIL 分组凭证写入位置不对"; failures=$((failures + 1))
+fi
 
 if [ "$failures" -eq 0 ]; then echo "smoke: 全部通过"; else echo "smoke: $failures 项失败"; exit 1; fi

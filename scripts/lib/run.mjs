@@ -1,5 +1,5 @@
 /**
- * 组合脚本（ship / trial / release）共用：调同目录的其他脚本、写结果文件、生成版本号。
+ * 组合脚本（ship / trial / release）共用：调同目录的其他脚本、写结果文件、生成版本号；按路径取值（result / trial）。
  */
 import { spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -16,6 +16,17 @@ export function runScript(name, args) {
 
 export function writeJson(file, payload) {
   writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`)
+}
+
+/** 按 output.body.0.id 这样的路径取值，开头的 msg. 可写可不写。 */
+export function pick(value, path) {
+  if (!path) return value
+  let current = value
+  for (const part of path.replace(/^msg\./, '').split('.').filter(Boolean)) {
+    if (current == null) return undefined
+    current = Array.isArray(current) && /^\d+$/.test(part) ? current[Number(part)] : current[part]
+  }
+  return current
 }
 
 /** 本地时间 v + yyyyMMdd-HHmmss。 */
