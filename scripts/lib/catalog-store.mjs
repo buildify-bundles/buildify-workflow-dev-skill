@@ -17,6 +17,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 
 export const SNAPSHOT_TTL = 10 * 60 * 1000
 export const LATEST_TTL = 60 * 60 * 1000
@@ -121,21 +122,34 @@ export function readJsonFile(file, what = '文件') {
 }
 
 /** 调 `buildify --json …`，返回整个信封（ok 为 false 也返回）；没有输出或不是 JSON 时报错。 */
-export function runCliPayload(cliArgs, profile, { stdin } = {}) {
+export function runCliPayload(cliArgs, profile, { stdin, onExecutionId, reviver } = {}) {
   const argv = ['--json', ...(profile ? ['--profile', profile] : []), ...cliArgs]
+  const command = onExecutionId ? 'workflow test-run' : argv.join(' ')
   return new Promise((resolve, reject) => {
     const child = execFile('buildify', argv, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
       if (!stdout) {
-        reject(new CatalogError(`buildify ${argv.join(' ')} 执行失败: ${error?.message ?? '没有输出'}`))
+        // test-run 的命令参数和原始 stderr 可能含输入或会话凭据。
+        reject(new CatalogError(`buildify ${command} 执行失败: ${(onExecutionId ? error?.code : error?.message) ?? '没有输出'}`))
         return
       }
       try {
-        resolve(JSON.parse(stdout))
+        resolve(JSON.parse(stdout, reviver))
       } catch {
-        reject(new CatalogError(`buildify ${argv.join(' ')} 输出不是 JSON`))
+        reject(new CatalogError(`buildify ${command} 输出不是 JSON`))
       }
     })
-    if (stdin != null) child.stdin.end(stdin)
+    if (onExecutionId) {
+      createInterface({ input: child.stderr }).on('line', line => {
+        const match = /^executionId=([\w.:-]+)$/.exec(line.trim())
+        if (match) onExecutionId(match[1])
+      })
+    }
+    if (stdin != null) {
+      child.stdin.on('error', error => {
+        if (error.code !== 'EPIPE') reject(new CatalogError(`buildify ${command} 输入失败: ${error.code}`))
+      })
+      child.stdin.end(stdin)
+    }
   })
 }
 

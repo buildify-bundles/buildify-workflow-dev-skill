@@ -155,7 +155,7 @@ node $S/ship.mjs flow.json -p "$PROJ" -w "$WF"   # check + validate + save-draft
 
 ## 5. 分组与多段
 
-默认不分组；特别复杂的流程按功能模块分组（见 SKILL「写 spec」）。互不连线的几段（如两个独立接口）不用写坐标，build 按 spec 里的先后自动排开。
+复杂流程按功能模块分组，其他默认不分组。独立接口按 spec 顺序自动排开，无需坐标。见[编排](build.md)。
 
 ```json
 {

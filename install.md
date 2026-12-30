@@ -100,7 +100,9 @@ node "$SRC/scripts/install-local.mjs" --check "$DEST"
    ~/.local/bin/uv tool install -U buildify-cli
    ```
 
-装完 `buildify help` 确认，再看 `buildify version`：低于 **1.5.0** 时按第 1 条升级一次。升不上去就照常继续：1.4.x 的凭证显示名还在 JSON 的 `label` 里，脚本会退回读它；1.3.x 没有工作区显示名，提问和汇报仍用 profile 名；再低时脚本会退回旧命令（拉目录变慢、新建流程多一次保存），1.2.0 以下还没有改凭证、删凭证的命令，在汇报里说明。找不到命令时多半是 `~/.local/bin`（Windows 是 `%USERPROFILE%\.local\bin`）不在 `PATH` 里：后续直接用绝对路径调用，汇报里提一句把它加进 `PATH`，不要替用户改 shell 配置。全部失败才把最后一条命令的输出告诉用户。
+装完运行 `buildify version`，低于 **1.6.0** 时按第 1 条升级一次。再用 `buildify help test` 核对 WebSocket 试跑说明。若仍显示旧版，用 `type -a buildify`（Windows 用 `Get-Command buildify -All`）检查 Agent 所用 PATH 是否先命中旧命令。确保脚本子进程也能找到同一个新版 CLI，仅在本次调用环境调整 PATH，不修改用户的 shell 配置。
+
+升不上去时说明兼容范围。1.5.x 及更早的 HTTP 试跑仍按旧版延时等待。1.4.x 凭证显示名读 `label`，1.3.x 没有工作区显示名时用 profile 名。更早的版本拉目录和新建流程会多几次请求，1.2.0 以下没有修改和删除凭证的命令。找不到命令时检查 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）。全部失败才把最后一条命令的输出告诉用户。
 
 ## 5. buildify-cli 密钥（只有这一步要用户）
 

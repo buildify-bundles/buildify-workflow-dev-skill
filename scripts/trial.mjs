@@ -5,7 +5,13 @@
  *   node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME]
  *        [--cases cases.json] [--base URL] [--request JSON] [--invalid JSON | --no-invalid] [--header "Name: value"]… [--manual]
  *   node scripts/trial.mjs flow.json --cases cases.json --check-only
+ *   node scripts/trial.mjs flow.json -p P --worker WKR --start-node 标题或id --inputs '[{"count":3}]'
  *   --check-only 本地核对节点、可达路径和断言写法，不连接服务器、不调用 CLI、不执行流程。
+ *   --start-node 单独调试非触发节点，只提交目标节点和空连线。--inputs 为非空、脱敏的消息数组。
+ *   节点自身仍会真实执行。结果存 test-run-node.json，不能替代整图验收。
+ *
+ * CLI 1.6+ 自动连接 WebSocket，启动后 stderr 提示 executionId，结束后才有聚合结果。
+ * 失败或超时先用 node scripts/result.mjs test-run 结果文件 --flow flow.json --events 看事件，不盲目重跑。
  *
  * 普通流程（定时、手动等）：直接 test-run，结果存 flow.json 同目录的 test-run.json。
  *
@@ -13,7 +19,7 @@
  *   1. 环境预检：参数里写了 localhost / 127.0.0.1 / 内网地址时提示——它指的是服务器本机，不是你的电脑。
  *   2. 访问地址：按这台服务器在 project workers 里的 accessUrls 顺序（旧版 CLI 是 externalHost / publicIp / httpPort）
  *      逐个测连接（任何 HTTP 状态码都算通）。--base 指定时只测它。都不通：列出原因，退出 5，不试跑。
- *   3. 后台起 test-run，向 BASE + /@test + 触发器 path 发正常请求。请求默认按触发器和 ValidateNode 规则生成
+ *   3. 后台起 test-run，等启动信号后向 BASE + /@test + 触发器 path 发正常请求。请求默认按触发器和 ValidateNode 规则生成
  *      （路径参数、必填字段填示例值）；--request '{"path":"/orders/1","query":{},"body":{},"headers":{}}' 覆盖。
  *   4. 画布里有 ValidateNode 时再试跑一次，发一条不合法请求（缺第一个必填字段或路径参数换成 abc），
  *      检查是否被校验节点拦下（走 Invalid；只有 Success / Failure 时走 Failure 且 output.valid=false）。--invalid 指定这条请求，--no-invalid 跳过。
@@ -38,6 +44,7 @@
  * 退出码：0 试跑通过（有不合法请求时也已被拦下，有用例时全部符合）；1 试跑没通过、有用例不符合或不合法请求没被拦下；
  *         5 访问地址都不通（问用户：填地址 / 重新检测 / 换服务器 / 只保存草稿）；3 参数或 CLI 错误。
  */
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CaseError, checkCase, loadCases, webhookFor } from './lib/cases.mjs'
@@ -45,8 +52,9 @@ import { reachableIds } from './lib/paths.mjs'
 import { CatalogError, runCliPayload } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
 import { out, runScript, writeJson } from './lib/run.mjs'
+import { redactSession, runProblem, terminalEvent } from './lib/test-run.mjs'
 
-const USAGE = 'usage: node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME] [--cases FILE] [--base URL] [--request JSON] [--invalid JSON|--no-invalid] [--header "K: V"] [--manual]\n'
+const USAGE = 'usage: node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME] [--cases FILE | --start-node NODE --inputs JSON] [--base URL] [--request JSON] [--invalid JSON|--no-invalid] [--header "K: V"] [--manual]\n'
 const LOCAL_HOST = /\b(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/
 
 function fail(message, code = 3) {
@@ -77,7 +85,9 @@ function parseArgs(argv) {
     if (arg === '-p' || arg === '--project') args.project = value()
     else if (arg === '--worker') args.worker = value()
     else if (arg === '-w' || arg === '--flow') args.workflow = value()
-    else if (arg === '--timeout') args.timeout = Number(value()) || 60
+    else if (arg === '--timeout') args.timeout = Number(value())
+    else if (arg === '--start-node') args.startNode = value()
+    else if (arg === '--inputs') args.inputs = value()
     else if (arg === '--profile') args.profile = value()
     else if (arg === '--base') args.base = value().replace(/\/+$/, '')
     else if (arg === '--cases') args.cases = value()
@@ -94,6 +104,16 @@ function parseArgs(argv) {
     } else if (arg === '-h' || arg === '--help') printHelp(import.meta.url)
     else if (!args.flow) args.flow = arg
     else fail(`多余的参数: ${arg}`)
+  }
+  if (!Number.isInteger(args.timeout) || args.timeout < 5) fail('--timeout 至少 5 秒，使用整数')
+  if (args.startNode !== undefined || args.inputs !== undefined) {
+    if (!args.startNode || !args.inputs) fail('节点调试要同时提供 --start-node 和 --inputs')
+    if (args.cases || args.checkOnly || args.request || args.manual || args.base || args.invalid || args.noInvalid || Object.keys(args.headers).length) {
+      fail('--start-node 不能与验收用例或 HTTP 试跑选项混用')
+    }
+    let inputs
+    try { inputs = JSON.parse(args.inputs) } catch { fail('--inputs 不是合法 JSON') }
+    if (!Array.isArray(inputs) || !inputs.length) fail('--inputs 要传非空 JSON 数组，每项是一条输入消息')
   }
   if (args.checkOnly && !args.cases) fail('--check-only 要带 --cases cases.json')
   if (!args.flow || (!args.checkOnly && (!args.project || !args.worker))) fail(`要有 flow.json、-p 和 --worker。${USAGE}`)
@@ -246,49 +266,91 @@ async function probe(url) {
 // ---------------------------------------------------------------------------
 
 function testRunArgs(args) {
-  return ['workflow', 'test-run', '-p', args.project, '-f', args.flow, '--worker', args.worker, '--timeout', String(args.timeout),
+  return ['workflow', 'test-run', '-p', args.project, '-f', args.target ? '-' : args.flow, '--worker', args.worker, '--timeout', String(args.timeout),
+    ...(args.target ? ['--start-node', args.target.id, '--inputs', args.inputs] : []),
     ...(args.workflow ? ['-w', args.workflow] : [])]
 }
 
-async function send(url, info, request, headers) {
+function legacyCli() {
+  let version
+  try {
+    version = execFileSync('buildify', ['version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 })
+  } catch { fail('无法获取 buildify version，请检查 CLI 和 PATH') }
+  const match = version.match(/\b(\d+)\.(\d+)\.\d+/)
+  if (!match) fail('无法识别 buildify version，未启动试跑')
+  return Number(match[1]) < 1 || (Number(match[1]) === 1 && Number(match[2]) < 6)
+}
+
+async function send(url, info, request, headers, ended) {
   const method = (request.method ?? info.method).toUpperCase()
   const hasBody = !['GET', 'HEAD'].includes(method) && request.body && Object.keys(request.body).length
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const label = `${method} ${url.split('?')[0]}`
+  for (let attempt = 0; ; attempt++) {
     try {
       const response = await fetch(url, {
         method,
         headers: { ...(hasBody ? { 'content-type': 'application/json' } : {}), ...(request.headers ?? {}), ...headers },
         body: hasBody ? JSON.stringify(request.body) : undefined,
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(30000), redirect: 'manual',
       })
       const text = await response.text()
-      if (response.status === 404 && attempt < 3) {
-        await sleep(2000)
-        continue
+      // start 已成功时路由仍可能正在注册。只重试明确的 404，连接中断不能推断请求未被处理。
+      if (response.status === 404 && ['GET', 'HEAD'].includes(method) && attempt < 3 && !ended()) {
+        await sleep(500)
+        if (!ended()) continue
       }
-      const body = text.includes('消息已经接收到') ? '测试确认（消息已经接收到，业务正文看下面节点结果）' : text.replace(/\s+/g, ' ').slice(0, 300)
-      return `${method} ${url} → HTTP ${response.status} ${body}`
+      const body = text.includes('消息已经接收到') ? ' 测试确认（消息已经接收到，业务正文看下面节点结果）' : ''
+      return { sent: `${label} → HTTP ${response.status}${body}`, requestFailed: !response.ok }
     } catch (error) {
-      if (attempt === 3) return `${method} ${url} → 请求失败 ${error?.cause?.code ?? error.message}`
-      await sleep(2000)
+      return { sent: `${label} → 请求失败 ${error?.cause?.code ?? error.name}，请核实是否已执行`, requestFailed: true }
     }
   }
-  return `${method} ${url} → 一直 404，测试监听没起来`
 }
 
 async function runOnce(args, file, info, base, request) {
-  const pending = runCliPayload(testRunArgs(args), args.profile)
-  let sent = null
-  if (info) {
-    await sleep(3000)
+  let executionId, ready, timer
+  let ended = false
+  const started = new Promise(resolve => { ready = resolve })
+  const pending = runCliPayload(testRunArgs(args), args.profile, {
+    stdin: args.target ? JSON.stringify({ nodes: [args.target], edges: [] }) : undefined,
+    reviver: redactSession,
+    onExecutionId(id) {
+      if (executionId) return
+      executionId = id
+      process.stderr.write(`executionId=${id}\n`)
+      ready(true)
+    },
+  }).catch(error => ({ ok: false, msg: error instanceof CatalogError ? error.message : '试跑命令执行失败', data: null })).finally(() => {
+    ended = true
+    clearTimeout(timer)
+    ready(false)
+  })
+  let http = {}
+  if (info && args.legacy) timer = setTimeout(() => ready(true), 3000)
+  if (info && await started && !ended) {
     const url = buildUrl(base, info, request)
     if (args.manual) {
       process.stdout.write(`请调用测试地址（${args.timeout} 秒内）: ${(request.method ?? info.method).toUpperCase()} ${url}\n`)
-    } else sent = await send(url, info, request, args.headers)
+    } else http = await send(url, info, request, args.headers, () => ended)
   }
-  const payload = await pending
+  const raw = await pending
+  const payload = typeof raw?.ok === 'boolean' ? raw : { ok: false, msg: '试跑命令未返回有效 JSON 信封', data: null }
+  if (executionId) {
+    if (!payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) payload.data = {}
+    payload.data.executionId ??= executionId
+    if (payload.data.executionId !== executionId) {
+      payload.ok = false
+      payload.msg = '启动信号和结果的 executionId 不一致，请核对试跑会话'
+    } else if (payload.ok && payload.data.success === true && !terminalEvent(payload.data)) {
+      payload.ok = false
+      payload.msg = 'WebSocket 试跑缺少终态事件，请核实执行记录'
+    }
+  }
+  if (info && !args.legacy && !executionId && payload.ok) {
+    http = { sent: '未收到启动信号，未发送测试请求', requestFailed: true }
+  }
   writeJson(file, payload)
-  return { payload, sent }
+  return { payload, ...http }
 }
 
 /** 请求被校验节点拦下：走 Invalid；目录里没有 Invalid 时走 Failure 且 output.valid 为 false（规则写错的 Failure 没有 valid）。 */
@@ -309,6 +371,11 @@ async function tryInvalid(args, folder, info, base, request) {
     return null
   }
   const second = await runOnce(args, join(folder, 'test-run-invalid.json'), info, base, { ...request, ...bad.request })
+  if (!second.payload.ok || runProblem(second.payload.data) || second.requestFailed) {
+    out([`不合法请求试跑未通过，拦截未验证。${second.sent ?? ''}`,
+      runScript('result.mjs', ['test-run', join(folder, 'test-run-invalid.json'), '--flow', args.flow, '--events']).output])
+    return false
+  }
   const caught = invalidCaught(second.payload, info)
   out([`不合法请求（${bad.why}）: ${second.sent ?? ''}`,
     caught ? '不合法请求: 已被校验节点拦下。' : '不合法请求: 没有被校验节点拦下，检查 ValidateNode 规则。'])
@@ -344,15 +411,21 @@ async function runCases(args, cases, flow, folder, routes, base) {
     let result = shared
     if (!result) {
       const request = info ? { ...defaultRequest(info), ...(item.request ?? {}) } : {}
-      if (info && args.manual) out(`用例「${item.name}」请按这个请求调用: ${JSON.stringify(request)}`)
+      if (info && args.manual) out(`用例「${item.name}」请按用例数据调用，等待下方测试地址。`)
       result = await runOnce(args, file, info, base, request)
       if (!info) shared = result
     }
     if (info && invalidCaught(result.payload, info)) caught = true
     const verdict = checkCase(item, result.payload, flow, info?.trigger)
+    if (result.requestFailed) {
+      verdict.ok = false
+      verdict.problems.push('测试请求未确认送达，请核对 HTTP 地址、认证和执行记录')
+    }
     marks.push(`${verdict.ok ? '✓' : '✗'} ${item.name}`)
     acceptance.cases.push({
       name: item.name,
+      executionId: result.payload.data?.executionId,
+      file: info ? `test-run-case-${index + 1}.json` : 'test-run.json',
       pass: verdict.ok,
       problems: verdict.problems,
       request: result.sent ?? null,
@@ -369,6 +442,13 @@ async function runCases(args, cases, flow, folder, routes, base) {
       out(runScript('result.mjs', ['test-run', file, '--flow', args.flow]).output)
       explained = true
     }
+    if (info && (result.requestFailed || !result.payload.ok || runProblem(result.payload.data))) {
+      for (const rest of cases.slice(index + 1)) {
+        marks.push(`未验证 ${rest.name}`)
+        acceptance.cases.push({ name: rest.name, pass: false, skipped: true, problems: ['上一轮执行异常，未发起请求'], assertions: [] })
+      }
+      break
+    }
   }
   const passed = marks.filter(mark => mark.startsWith('✓')).length
   const line = `验收: ${marks.join('；')}（${passed}/${marks.length} 符合）`
@@ -384,11 +464,21 @@ async function main() {
   const folder = dirname(args.flow)
   const cases = args.cases ? loadCases(args.cases, flow) : null
   if (args.checkOnly) return out(`用例预检: ${cases.length} 条通过，未执行流程。`)
-  const routes = (cases ?? [args]).map(item => analyse(flow, webhookFor(flow, item.request ?? {})))
+  if (args.startNode) {
+    const target = flow.nodes.find(node => node.id === args.startNode)
+    const matches = target ? [target] : flow.nodes.filter(node => node.data?.summary === args.startNode)
+    if (matches.length !== 1) fail('节点不存在或标题不唯一，请用画布节点 id')
+    args.target = matches[0]
+    const data = args.target.data
+    if (!data?.name || data.isLayoutNode || data.disabled || data.isTrigger || args.target.type === 'group') {
+      fail('--start-node 仅用于启用的非触发业务节点，触发器请从完整流程试跑')
+    }
+  }
+  const routes = args.target ? [] : (cases ?? [args]).map(item => analyse(flow, webhookFor(flow, item.request ?? {})))
   const info = routes[0]
   const lines = []
 
-  const local = localHostWarnings(flow)
+  const local = localHostWarnings(args.target ? { nodes: [args.target] } : flow)
   if (local.length) {
     lines.push(`环境预检: ${local.join('、')} 写的是本机或内网地址，试跑时指的是服务器 ${args.worker} 那台机器；`
       + '服务器不在这台电脑上、或那个服务没启动时会连不上。')
@@ -396,12 +486,15 @@ async function main() {
 
   let base = null
   if (info) {
+    args.legacy = legacyCli()
+    if (args.legacy) out('CLI 低于 1.6，使用旧版等待方式，建议升级以启用 WebSocket 调试。')
     const secured = routes.find(route => route.authType !== 'none')
     if (secured && !Object.keys(args.headers).length && !args.manual) {
       out([...lines, `trial: 触发器开了入站认证（${secured.authType}）。请用户提供认证头后用 --header 传入，或加 --manual 让用户自己调用测试地址。`])
       process.exit(3)
     }
     const workers = await runCliPayload(['project', 'workers', '-p', args.project], args.profile)
+    if (!workers?.ok || !Array.isArray(workers.data)) fail(`读取服务器失败: ${workers?.msg ?? '无法识别的响应'}`)
     const worker = (workers?.data ?? []).find(item => item.workerId === args.worker)
     if (worker && !worker.isOnline) {
       out([...lines, `trial: 服务器 ${worker.workerName} 离线，不能试跑，请换一台在线的。`])
@@ -437,13 +530,19 @@ async function main() {
   }
 
   const request = info ? { ...defaultRequest(info), ...(args.request ?? {}) } : null
-  const file = join(folder, 'test-run.json')
+  const file = join(folder, args.target ? 'test-run-node.json' : 'test-run.json')
+  if (args.target) out('单节点调试，仅提交目标节点，结果不能代替整图验收。')
   const first = await runOnce(args, file, info, base, request ?? {})
   if (first.sent) lines.push(`正常请求: ${first.sent}`)
   out(lines)
-  const summary = runScript('result.mjs', ['test-run', file, '--flow', args.flow])
+  const summary = runScript('result.mjs', ['test-run', file, '--flow', args.flow, ...(args.target ? ['--events'] : [])])
   out(summary.output)
-  if (summary.status !== 0) process.exit(1)
+  if (summary.status !== 0 || first.requestFailed) process.exit(1)
+  if (args.target) {
+    const node = first.payload.data?.nodes?.find(item => item.nodeId === args.target.id)
+    if (!node || node.status === 'failed') fail('未确认目标节点成功执行，请检查调试事件', 1)
+    return out('请核对 test-run-node.json 中的实际出口和字段。')
+  }
 
   if (info && invalidCaught(first.payload, info)) out('注意: 这条正常请求被校验节点拦下了，下游没执行；用 --request 或 --cases 给一条合法的请求再跑。')
   out(NOT_VERIFIED)

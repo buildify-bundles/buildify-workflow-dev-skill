@@ -13,7 +13,8 @@ const bundleVersion = option('-V') ?? process.env.FAKE_LATEST ?? '2.0.0'
 const reply = data => process.stdout.write(JSON.stringify({ ok: true, code: 0, msg: 'ok', data }))
 const node = { name: 'EchoNode', label: 'Echo', icon: 'echo.svg', isTrigger: false }
 
-if (argv[0] === 'bundle' && argv[1] === 'nodes') reply({ bundleName, bundleVersion, nodes: [node] })
+if (argv[0] === 'version') process.stdout.write(process.env.FAKE_VERSION ?? '1.6.0')
+else if (argv[0] === 'bundle' && argv[1] === 'nodes') reply({ bundleName, bundleVersion, nodes: [node] })
 else if (argv[0] === 'bundle' && argv[1] === 'schema') {
   reply({ bundleName, bundleVersion, nodes: [{ ...node, properties: [], relations: [{ name: 'Success', label: '成功' }] }] })
 } else if (argv[0] === 'bundle' && argv[1] === 'doc' && option('--node')) {
@@ -24,13 +25,48 @@ else if (argv[0] === 'bundle' && argv[1] === 'schema') {
 } else if (argv[0] === 'project' && argv[1] === 'workers') {
   reply([{ workerId: 'wkr_1', workerName: 'fake', isOnline: true, accessUrls: [readFileSync(process.env.FAKE_BASE_FILE, 'utf8')] }])
 } else if (argv[0] === 'workflow' && argv[1] === 'test-run') {
-  reply(await testRun(JSON.parse(readFileSync(option('-f'), 'utf8'))))
+  const flow = JSON.parse(readFileSync(option('-f') === '-' ? 0 : option('-f'), 'utf8'))
+  const mode = process.env.FAKE_RUN
+  const executionId = 'exec_fake-01'
+  if (mode === 'prepare') {
+    process.stdout.write(JSON.stringify({ ok: false, msg: 'test-run websocket failed: wss://fake?token=SECRET', data: { wsUrl: 'SECRET' } }))
+    process.exitCode = 3
+  } else if (process.env.FAKE_VERSION === '1.5.0') {
+    reply(await testRun(flow))
+  } else {
+    if (mode === 'slow') {
+      await new Promise(resolve => setTimeout(resolve, 3300))
+      if (existsSync(process.env.FAKE_REQUEST)) throw Error('启动信号前已经收到了请求')
+    }
+    process.stderr.write('wss://private?token=SECRET\nexecution')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    process.stderr.write(`Id=${executionId}\n`)
+    const { nodes } = await testRun(flow)
+    if (mode === 'broken') {
+      process.stdout.write(JSON.stringify({ ok: false, msg: 'test-run websocket failed: closed', data: null }))
+    } else {
+      const events = nodes.flatMap(({ nodeId, outputs }) => [
+        ...outputs.map(output => ({ action: 'node.running.output', data: { workflowNodeId: nodeId, ...output } })),
+        { action: 'node.running.completed', data: { nodeId } },
+      ])
+      const timeout = mode === 'timeout' || (mode === 'invalidTimeout' && nodes.some(n => n.outputs[0]?.payload?.output?.valid === false))
+      const canceled = mode === 'canceled'
+      if (!timeout) events.push({ action: canceled ? 'workflow.canceled' : 'workflow.completed', data: {} })
+      reply({ executionId, success: !timeout && !canceled, reason: timeout ? 'timeout' : canceled ? '用户停止' : 'finished', nodes, events })
+    }
+  }
 } else {
   process.stdout.write(JSON.stringify({ ok: false, code: 2, msg: `假 buildify 不支持: ${argv.join(' ')}`, data: null }))
 }
 
 /** 校验节点只认 pathParams.id 是不是数字；JS 节点固定输出 { id, count: 3 }；其余节点原样往下传。 */
 async function testRun(flow) {
+  if (option('--start-node')) {
+    const nodeId = option('--start-node')
+    if (flow.nodes.length !== 1 || flow.nodes[0].id !== nodeId || flow.edges.length) throw Error('未隔离目标节点')
+    const outputs = JSON.parse(option('--inputs')).map(payload => ({ relation: 'Success', payload }))
+    return { nodes: [{ nodeId, status: 'completed', outputs }] }
+  }
   const trigger = flow.nodes.find(item => item.data?.isTrigger)
   let message = {}
   if (trigger.data.name === 'WebhookTriggerNode') {

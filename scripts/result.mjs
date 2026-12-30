@@ -3,12 +3,13 @@
  * 把 validate / test-run / deploy 的 --json 输出整理成几行要点，不用把整份响应读进对话。
  *
  *   node scripts/result.mjs validate validate.json [--flow flow.json] [--write-errors]
- *   node scripts/result.mjs test-run test-run.json [--flow flow.json] [--node <id 或 summary>] [--path output.body] [--max 2000]
+ *   node scripts/result.mjs test-run test-run.json [--flow flow.json] [--node <id 或 summary>] [--events | --path output.body] [--max 2000]
  *   node scripts/result.mjs deploy   deploy.json
  *
  * validate：列出 issues（带节点 summary），按节点汇总表单 ERROR。加 --write-errors 时写回 flow.json 顶层 errors
  *           （环不计入）。只剩环时提醒核对退出条件。
- * test-run：success / reason、每个节点的状态和出口、没执行到的节点；失败节点打印 msg.error 和截断后的输出。
+ * test-run：按流程终态、节点状态和出口定位问题。超时和取消时只展示已有证据，仍退出 1。
+ *           --events 按 CLI 收到的顺序回放事件摘要，可加 --node 筛选并保留流程终态，不重新执行。
  *           --node 打印这个节点的输出 payload，--path 取其中一段（相对 payload，如 output.body.daily）。
  * deploy：版本号、发布说明、总体状态；服务器一行一个（名称、状态，有 message 才附说明），凭证只打显示名
  *         （displayName，1.4.x 是 label）。照 report.md。
@@ -18,8 +19,9 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { printHelp } from './lib/help.mjs'
 import { pick } from './lib/run.mjs'
+import { redactSession, runProblem, terminalEvent } from './lib/test-run.mjs'
 
-const USAGE = 'usage: node scripts/result.mjs validate|test-run|deploy FILE [--flow flow.json] [--write-errors] [--node ID] [--path a.b] [--max N]\n'
+const USAGE = 'usage: node scripts/result.mjs validate|test-run|deploy FILE [--flow flow.json] [--write-errors] [--node ID] [--events | --path a.b] [--max N]\n'
 const CYCLE = /环|cycle/i
 
 function fail(message, code = 3) {
@@ -40,6 +42,7 @@ function parseArgs(argv) {
     }
     if (arg === '--flow' || arg === '-f') args.flow = value()
     else if (arg === '--write-errors') args.writeErrors = true
+    else if (arg === '--events') args.events = true
     else if (arg === '--node' || arg === '-n') args.node = value()
     else if (arg === '--path') args.path = value()
     else if (arg === '--max') args.max = Number(value()) || 2000
@@ -47,11 +50,13 @@ function parseArgs(argv) {
     else fail(`多余的参数: ${arg}`)
   }
   if (!args.file) fail(`缺少结果文件。${USAGE}`)
+  if (args.events && (args.command !== 'test-run' || args.path)) fail('--events 仅用于 test-run，取字段请另用 --node 和 --path')
+  if (args.path && !args.node) fail('--path 需要指定 --node')
   if (args.writeErrors && !args.flow) fail('--write-errors 要和 --flow flow.json 一起用')
   return args
 }
 
-function readJson(file, what) {
+function readJson(file, what, reviver) {
   let text
   try {
     text = readFileSync(file, 'utf8')
@@ -59,8 +64,9 @@ function readJson(file, what) {
     fail(`读不到${what} ${file}: ${error.message}`)
   }
   try {
-    return JSON.parse(text)
+    return JSON.parse(text, reviver)
   } catch (error) {
+    if (reviver) fail(`${what} ${file} 不是完整 JSON，请等待 CLI 结束，stdout 和 stderr 分开保存`)
     fail(`${what} ${file} 不是合法 JSON（命令是否加了 --json、输出是否重定向到了文件）: ${error.message}`)
   }
 }
@@ -70,7 +76,10 @@ function envelope(payload, what) {
     if (payload.ok === false || payload.data == null) {
       const reason = payload.data?.reason ? `（${payload.data.reason}）` : ''
       process.stdout.write(`${what}失败${reason}: ${payload.msg ?? ''}（HTTP ${payload.http_status ?? '?'}）\n`)
-      if (payload.data && typeof payload.data === 'object') process.stdout.write(`${truncate(payload.data, 1500)}\n`)
+      if (what === 'workflow test-run ') {
+        if (payload.data?.executionId) process.stdout.write(`executionId=${payload.data.executionId}\n`)
+        if (/websocket|wsUrl/i.test(payload.msg)) process.stdout.write('检查 WebSocket 地址可达性、TLS 证书和代理 Upgrade。不要重发业务请求。\n')
+      } else if (payload.data && typeof payload.data === 'object') process.stdout.write(`${truncate(payload.data, 1500)}\n`)
       process.exit(1)
     }
     return payload.data
@@ -135,18 +144,59 @@ function validate(args) {
 
 // ---------------------------------------------------------------------------
 
+function printEvents(data, flow, id) {
+  const rows = []
+  let matched = false
+  for (const [index, event] of (Array.isArray(data.events) ? data.events : []).entries()) {
+    const body = event?.data ?? {}
+    const nodeId = body.workflowNodeId ?? body.nodeId
+    const action = event?.action
+    if (typeof action !== 'string' || (id && nodeId !== id && !action.startsWith('workflow.'))) continue
+    if (nodeId === id) matched = true
+    const name = nodeId ? ` ${nodeName(flow, nodeId)}` : ''
+    const detail = action === 'node.running.output' ? `→ ${body.relation ?? '?'}${body.payload?.__truncated ? '（预览截断）' : ''}`
+      : String(body.message ?? body.msg ?? body.reason ?? '').replace(/\s+/g, ' ').slice(0, 240)
+    rows.push(`#${index + 1} ${action}${name} ${detail}`.trimEnd())
+  }
+  if (!rows.length) return process.stdout.write('无匹配事件。去掉 --events 查看聚合节点结果。\n')
+  if (id && !matched) process.stdout.write(`没有收到节点 ${id} 的事件，仅显示流程事件。\n`)
+  const shown = rows.length > 40 ? [...rows.slice(0, 20), `…省略 ${rows.length - 40} 条，可用 --node 筛选`, ...rows.slice(-20)] : rows
+  process.stdout.write(`按接收顺序显示事件（并行分支可能交错）\n${shown.join('\n')}\n`)
+}
+
 function testRun(args) {
-  const data = envelope(readJson(args.file, '试跑结果'), 'workflow test-run ')
+  const data = envelope(readJson(args.file, '试跑结果', redactSession), 'workflow test-run ')
   const flow = loadFlow(args.flow)
   const nodes = Array.isArray(data.nodes) ? data.nodes : []
+  const problem = runProblem(data)
+  const end = terminalEvent(data)
+  process.stdout.write(`test-run: success=${data.success} reason=${data.reason ?? '-'}${data.executionId ? ` executionId=${data.executionId}` : ''}${end ? ` 终态=${end.action}` : ''}\n`)
+  if (problem) {
+    process.exitCode = 1
+    process.stdout.write(`${problem}。已收到的输出仅供定位，不能作为验收通过的依据。\n`)
+    if (data.error) process.stdout.write(`error: ${truncate(data.error, 600)}\n`)
+    if (problem === '试跑超时' && !end) process.stdout.write('CLI 1.6 会尝试取消。核实执行状态和已发生的写入，仍在运行时按原项目、worker 和 executionId 取消。\n')
+  }
 
+  let id
   if (args.node) {
-    const target = nodes.find(item => item.nodeId === args.node)
-      ?? nodes.find(item => nodeName(flow, item.nodeId).includes(args.node))
-    if (!target) fail(`试跑结果里没有节点 ${args.node}（执行到的: ${nodes.map(item => nodeName(flow, item.nodeId)).join(', ')}）`)
+    const matches = flow?.nodes.filter(node => node.data?.summary === args.node) ?? []
+    id = args.node
+    if (!nodes.some(item => item.nodeId === id) && !flow?.nodes.some(node => node.id === id)) {
+      if (matches.length > 1) fail('节点标题不唯一，请用节点 id')
+      if (flow && !matches.length) fail(`画布里没有节点 ${args.node}，请核对标题或 id`)
+      if (matches.length === 1) id = matches[0].id
+    }
+  }
+  if (args.events) return printEvents(data, flow, id)
+  if (id) {
+    const target = nodes.find(item => item.nodeId === id)
+    if (!target) fail(`试跑结果里没有节点 ${args.node}（收到记录的节点: ${nodes.map(item => nodeName(flow, item.nodeId)).join(', ')}）`, problem ? 1 : 3)
     const outputs = Array.isArray(target.outputs) ? target.outputs : []
     process.stdout.write(`${nodeName(flow, target.nodeId)} ${target.status}，${outputs.length} 条输出\n`)
+    if (target.error) process.stdout.write(`error: ${truncate(target.error, 600)}\n`)
     outputs.forEach((output, index) => {
+      if (output.payload?.__truncated) process.stdout.write(`预览截断，${truncate(output.payload.__message ?? '用 --path __limits 查范围', 400)}\n`)
       const value = pick(output.payload, args.path)
       const keys = output.payload && typeof output.payload === 'object' ? Object.keys(output.payload).join(', ') : ''
       const body = value === undefined ? `没有 ${args.path}。payload 根级字段: ${keys}` : truncate(value, args.max)
@@ -155,36 +205,29 @@ function testRun(args) {
     return
   }
 
-  const success = data.success === true && data.reason !== 'timeout'
-  process.stdout.write(`test-run: success=${data.success} reason=${data.reason ?? '-'}${data.executionId ? ` executionId=${data.executionId}` : ''}\n`)
   const failed = []
   for (const item of nodes) {
     const outputs = Array.isArray(item.outputs) ? item.outputs : []
     const relations = [...new Set(outputs.map(output => output.relation).filter(Boolean))]
     process.stdout.write(`- ${nodeName(flow, item.nodeId)}: ${item.status}${relations.length ? ` → ${relations.join(', ')}` : ''}`
-      + `${outputs.length > 1 ? `（${outputs.length} 条）` : ''}\n`)
+      + `${outputs.length > 1 ? `（${outputs.length} 条）` : ''}${outputs.some(o => o.payload?.__truncated) ? '（预览截断）' : ''}\n`)
     const finished = item.status === 'completed' || (data.success === true && item.status === 'running' && outputs.length > 0)
     const bad = !finished || relations.some(name => /fail|error/i.test(name)) || outputs.some(output => output.payload?.error)
     if (bad) failed.push(item)
   }
-  if (flow) {
+  if (flow && !problem) {
     const ran = new Set(nodes.map(item => item.nodeId))
     const skipped = flow.nodes.filter(node => node.type !== 'group' && !['comment', 'notes', 'text'].includes(node.type)
       && node.data?.isLayoutNode !== true && !ran.has(node.id))
     if (skipped.length) process.stdout.write(`没执行到: ${skipped.map(node => nodeName(flow, node.id)).join(', ')}\n`)
   }
   for (const item of failed) {
-    const output = (item.outputs ?? []).find(entry => entry.payload?.error) ?? (item.outputs ?? [])[0]
+    const output = (item.outputs ?? []).find(entry => entry.payload?.error || /fail|error/i.test(entry.relation)) ?? item.outputs?.[0]
     const payload = output?.payload
     process.stdout.write(`\n### ${nodeName(flow, item.nodeId)} ${item.status}${output?.relation ? ` → ${output.relation}` : ''}\n`)
-    if (payload?.error) process.stdout.write(`error: ${truncate(payload.error, 800)}\n`)
-    if (payload?.output !== undefined) process.stdout.write(`output: ${truncate(payload.output, 800)}\n`)
-    if (!payload) process.stdout.write(`${truncate(item, 800)}\n`)
+    if (item.error || payload?.error) process.stdout.write(`error: ${truncate(item.error ?? payload.error, 800)}\n`)
   }
-  const errorEvents = (Array.isArray(data.events) ? data.events : []).filter(event => /error|fail/i.test(event.action ?? ''))
-  for (const event of errorEvents.slice(0, 5)) process.stdout.write(`event ${event.action}: ${truncate(event.data, 600)}\n`)
-  if (!success) process.stdout.write(data.reason === 'timeout' ? '\n试跑超时：用 workflow cancel-test 停掉 worker 上的执行。\n' : '\n试跑没通过。\n')
-  process.exit(success ? 0 : 1)
+  if (problem || failed.length) process.stdout.write('用 --events 检查事件顺序，再用 --node 和 --path 核对关键输出。\n')
 }
 
 // ---------------------------------------------------------------------------

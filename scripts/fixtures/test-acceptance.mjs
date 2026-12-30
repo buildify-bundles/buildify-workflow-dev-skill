@@ -11,14 +11,16 @@ const casesFile = join(dir, 'example-cases.json')
 const specFile = join(dir, 'example-spec.json')
 const flowFile = join(dir, 'example-flow.json')
 const save = (file, value) => writeFileSync(file, JSON.stringify(value))
-const examples = file => {
-  const text = readFileSync(join(SCRIPTS, '..', 'reference', file), 'utf8')
+const examples = (name, section) => {
+  const { status, output: text } = runScript('guide.mjs', [name, section])
+  assert.equal(status, 0, text)
   return [...text.matchAll(/```json\s+([\s\S]*?)```/g)].map(match => JSON.parse(match[1]))
 }
-const recipes = examples('recipes.md')
-function build(path) {
-  const spec = recipes.find(example => example.nodes?.some(node => node.http?.path === path))
-  assert.ok(spec, path)
+function build(section, path) {
+  const specs = examples('recipes', section)
+  assert.equal(specs.length, 1)
+  const [spec] = specs
+  assert.ok(spec.nodes.some(node => node.http?.path === path), path)
   save(specFile, spec)
   const built = runScript('build.mjs', [specFile, '-o', flowFile, '--offline', '--dir', join(SCRIPTS, 'fixtures/catalog')])
   assert.equal(built.status, 0, built.output)
@@ -27,8 +29,8 @@ function build(path) {
   return flow
 }
 
-const orders = build('/orders/:id')
-const [cases] = examples('acceptance.md')
+const orders = build('2', '/orders/:id')
+const [cases] = examples('acceptance', '订单查询示例')
 save(casesFile, cases)
 assert.deepEqual(loadCases(casesFile, orders), cases)
 const [found, missing] = cases
@@ -43,7 +45,7 @@ reject({ ...found, expect: [found.expect[1], { node: '返回订单', path: 'outp
 reject({ ...found, expect: found.expect.slice(2) }, /output.statusCode/)
 reject({ name: '混用两路应答', expect: [found.expect[1], missing.expect[2]] }, /同一 Webhook/)
 
-const limit = build('/check')
+const limit = build('3', '/check')
 const condition = limit.nodes.find(node => node.data.name === 'IfNode')
 const outgoing = limit.edges.filter(edge => edge.source === condition.id)
 function target(exit) {

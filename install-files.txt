@@ -18,8 +18,12 @@ reference/data-consistency.md
 reference/alerts.md
 reference/update.md
 reference/design.md
+reference/build.md
+reference/delivery.md
 reference/acceptance.md
+reference/debug.md
 scripts/layout.mjs
+scripts/guide.mjs
 scripts/check.mjs
 scripts/catalog.mjs
 scripts/build.mjs
@@ -36,6 +40,7 @@ scripts/lib/help.mjs
 scripts/lib/run.mjs
 scripts/lib/readability.mjs
 scripts/lib/cases.mjs
+scripts/lib/test-run.mjs
 scripts/lib/paths.mjs
 scripts/vendor/dagre.min.js
 scripts/vendor/dagre.LICENSE

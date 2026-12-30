@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { runScript, SCRIPTS } from '../lib/run.mjs'
 
 const root = join(process.argv[2], 'test client', 'skills')
@@ -20,6 +20,26 @@ run('--check', 0)
 const local = JSON.parse(execFileSync(process.execPath, [join(dest, 'scripts/update-check.mjs'), '--local']))
 assert.equal(local.current, JSON.parse(read(join(SCRIPTS, '../version.json'))).version)
 assert.equal(local.checked, 'skipped')
+// 安装快照必须从入口可达每份主题指南，且链接不能落到源码或备份。
+const visited = new Set()
+function walk(file) {
+  if (visited.has(file)) return
+  visited.add(file)
+  for (const [, target] of read(file).matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+    if (target.includes('://')) continue
+    const linked = resolve(dirname(file), target)
+    assert.ok(!relative(dest, linked).startsWith('..'), linked)
+    if (linked !== join(dest, 'install.md')) walk(linked)
+  }
+}
+walk(join(dest, 'SKILL.md'))
+for (const file of readdirSync(join(dest, 'reference'))) assert.ok(visited.has(join(dest, 'reference', file)), file)
+const guide = join(dest, 'scripts/guide.mjs')
+const section = execFileSync(process.execPath, [guide, 'recipes', '2'], { cwd: root, encoding: 'utf8' })
+assert.ok(read(join(dest, 'reference/recipes.md')).includes(section.trim()))
+assert.ok(section.includes('/orders/:id') && !section.includes('/check'))
+assert.equal(runScript('guide.mjs', ['../install']).status, 3)
+assert.equal(runScript('guide.mjs', ['recipes', '不存在']).status, 3)
 const old = `${name}.bak-20261230180641`
 const legacy = 'buildify-flow-dev'
 for (const entry of [old, legacy]) {

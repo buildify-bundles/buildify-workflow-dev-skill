@@ -1011,6 +1011,7 @@ expect 0 "HTTP 试跑认 Failure 拦截" trial "$OUT/two-exit.json"
 says "不合法请求: 已被校验节点拦下"
 expect 0 "HTTP 试跑认 Invalid 拦截" trial "$OUT/http.json"
 says "不合法请求: 已被校验节点拦下"
+expect 0 "WebSocket 启动信号、失败和超时、事件回放、节点隔离、截断和旧 CLI" env PATH="$OUT/bin:$PATH" node "$FIX/test-debug.mjs" "$OUT"
 
 # 新版 Webhook 把入站凭证放进分组：spec 仍写 jwtAuth，画布写到 parameters.jwt.jwtAuth
 cp -R "$FIX/catalog" "$OUT/catalog3"

@@ -46,8 +46,11 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 | 文件 | 内容 |
 |---|---|
 | `SKILL.md` | 根据交付阶段选择设计、编排、验收、发布或管理操作 |
+| `reference/build.md`、`reference/delivery.md` | 按任务进入编排、离线生成、保存、试跑或发布，只读当前需要的指南 |
+| `scripts/guide.mjs` | 离线按标题取一节。`node scripts/guide.mjs recipes` 列目录，追加 `2` 取 HTTP 示例，`node scripts/guide.mjs expressions 速查` 查表达式 |
 | `reference/design.md` | 需求澄清、分支决策、选节点、跨步骤数据和动作次数检查 |
 | `reference/acceptance.md` | 从业务规则编写用例，按结果、禁止动作和实际输出验收 |
+| `reference/debug.md` | CLI 1.6 WebSocket 试跑、按事件定位首个偏差、单节点复现、超时与取消 |
 | `reference/workspace.md` | 密钥、工作区、项目、流程、服务器的选择与切换（配合 `prepare.mjs`），把流程复制到别的项目 |
 | `reference/recipes.md` | spec 骨架：定时拉取推送、HTTP 接口（http 宏）、条件分支、改已有（`draft.mjs`）、分组与多段、事务与幂等 |
 | `reference/data-consistency.md` | 写数据的流程：事务、并发条件更新、跨系统补偿、幂等 |
@@ -68,11 +71,12 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 | `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库、JS 里写循环或必填校验）；`--base` 改已有草稿，`--offline` 仅使用本地目录。格式看 `node scripts/build.mjs --help` |
 | `scripts/draft.mjs` | 把 `get-draft` 输出整理成 spec 视图（节点 id、改过的参数、边），改已有流程时代替读原始画布 |
 | `scripts/ship.mjs` | check → validate → 新建（可选）→ save-draft，一步完成 |
-| `scripts/trial.mjs` | 用 `--cases cases.json --check-only` 离线预检。实际试跑时去掉 `--check-only`，按用例核对业务值并写 `acceptance.json` |
+| `scripts/trial.mjs` | 用 `--cases cases.json --check-only` 离线预检。实际试跑时去掉 `--check-only`，按用例核对业务值并写 `acceptance.json`。单节点用 `--start-node` 和 `--inputs` |
 | `scripts/release.mjs` | 生成默认版本号；deploy --wait 并打印发布摘要 |
 | `scripts/layout.mjs` | 排版脚本。`node scripts/layout.mjs flow.json [--direction TB\|LR] [--group <分组 id>] [-o out.json] [--check]` |
 | `scripts/check.mjs` | 保存前检查：一对节点一条边、边 `id`、出口数组与 `name` / `label`、节点图标对照目录。`node scripts/check.mjs flow.json --fetch [--fix]` |
-| `scripts/result.mjs` | 整理 validate / test-run / deploy 的输出，写回顶层 `errors`。`node scripts/result.mjs validate validate.json --flow flow.json --write-errors` |
+| `scripts/result.mjs` | 整理 validate / test-run / deploy 的输出。用 `test-run 文件 --events` 回放调试事件，`--node 标题 --path 字段` 查看指定输出。校验时用 `validate validate.json --flow flow.json --write-errors` 写回顶层 `errors` |
+| `scripts/lib/test-run.mjs` | 试跑终态、调试预览截断判断和 WebSocket 会话地址脱敏 |
 | `scripts/lib/catalog-store.mjs`、`scripts/lib/help.mjs`、`scripts/lib/run.mjs`、`scripts/lib/readability.mjs`、`scripts/lib/paths.mjs`、`scripts/lib/cases.mjs` | 目录缓存与 CLI 调用、`--help` 输出、脚本互相调用、收口与交叉检查、路径可达性、验收用例核对，上面几个脚本共用 |
 | `version.json`、`scripts/update-check.mjs` | 版本号与更新检查：对比本地和仓库 `main` 上的 `version.json`，有新版本时 Agent 提示一句。`node scripts/update-check.mjs [--force]` |
 | `scripts/smoke.sh`、`scripts/fixtures/` | 离线冒烟测试：`bash scripts/smoke.sh`（改脚本后跑） |
@@ -80,7 +84,7 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 
 ## 依赖
 
-- `buildify-cli` 1.5.0+（Python 3.10+；1.4.x 也能用，凭证显示名还在 `label` 字段；1.3.0 也能用，没有工作区显示名，提问里用 profile 名；1.2.0 也能用，拉目录和新建流程会多几次请求）。安装时 Agent 会自己装，优先用 `uv tool install buildify-cli`，本机 Python 版本不够也不用管
+- 推荐 `buildify-cli` 1.6.0+（Python 3.10+）。`buildify version` 检查版本，`buildify help test` 查看 WebSocket 调试说明。旧版 HTTP 试跑仍使用延时等待。安装时 Agent 优先用 `uv tool install buildify-cli`
 - Node 18+（强烈建议，拉目录、生成画布、排版、检查、整理结果都靠它；没有时 Agent 按 layout-manual.md 手算坐标、人工核对边和图标，慢很多也更容易错）
 - buildify-cli 密钥（`keyId.secret`）：控制台 **系统设置 → API Keys → buildify-cli 密钥** 创建，只在创建时显示一次。发给 Agent 即可，它会写入 `~/.buildifyrc`；自己配置用下面的命令
 
@@ -135,6 +139,8 @@ raw.githubusercontent 有约 5 分钟 CDN 缓存，加上本地 24 小时缓存�
 - 「收微信支付回调，验签后更新订单状态」
 - 「打开『订单查询』这条流程，加一个按手机号查询的分支」
 - 「把『订单查询』试跑一下，没问题就发布」
+- 「订单查询返回了 400，先回放上次试跑的 WebSocket 事件，帮我定位是哪一步有问题，别重复发请求」
+- 「用脱敏的订单样例单独测试『整理订单』，确认金额和出口后再做整体验收」
 - 「换到『生产项目』再建一条」「把『订单查询』复制到『生产项目』」
 
 ### 需求怎么写效果更好

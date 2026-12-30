@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { reachableIds, waitsForResponse } from './paths.mjs'
 import { pick } from './run.mjs'
+import { incompletePath, runProblem } from './test-run.mjs'
 
 export class CaseError extends Error {}
 
@@ -203,12 +204,16 @@ function evaluateRule(rule, flow, ran) {
     return { ...base, actual: rule.exit ? `走 ${rule.exit}` : '已执行', pass: true }
   }
   const [label, test, needsValue] = OPS[op]
-  const values = onExit.map(output => pick(output.payload, rule.path))
+  const complete = onExit.filter(output => !incompletePath(output.payload, rule.path))
+  const values = complete.map(output => pick(output.payload, rule.path))
   // find 无法区分「命中了缺失字段」和「整组都没命中」。
   const index = values.findIndex(value => (value !== undefined || op === 'notExists') && test(value, rule.value))
   const actualText = values.length ? values.slice(0, 3).map(formatValue).join('、') : '没有输出'
   if (index >= 0) {
     return { ...base, actual: values[index] === undefined ? '字段缺失' : formatValue(values[index]), pass: true }
+  }
+  if (complete.length < onExit.length) {
+    return { ...base, actual: '预览被截断，未验证', problem: `「${rule.node}」的 ${rule.path} 受调试输出截断影响` }
   }
   return {
     ...base,
@@ -226,8 +231,8 @@ export function checkCase(item, payload, flow, trigger = null) {
     problems.push(`试跑没有返回结果: ${payload?.msg ?? '没有 data'}`)
     return { ok: false, problems, assertions }
   }
-  if (data.reason === 'timeout') problems.push('试跑超时')
-  else if (data.success !== true) problems.push(`试跑没有成功（${data.reason ?? 'success 不是 true'}）`)
+  const problem = runProblem(data)
+  if (problem) return { ok: false, problems: [problem], assertions }
   const ran = Array.isArray(data.nodes) ? data.nodes : []
   if (waitsForResponse(trigger)) {
     const responses = new Set(flow.nodes.filter(node => node.data?.name === 'WebhookResponseNode').map(node => node.id))
