@@ -61,31 +61,35 @@ spec 规则：
       "validate": ["pathParams.id", ["pathParams.id", "pattern", "^\\d{1,20}$"]] } },
     { "key": "find", "bundle": "buildify/mysql", "name": "ExecuteSqlNode", "summary": "查询订单",
       "credentials": { "credentialsId": { "type": "MySQLCredentials", "name": "用户点选的实例名" } },
-      "parameters": { "sql": "SELECT order_no, status FROM orders WHERE id = #{msg.pathParams.id}" } },
-    { "key": "reply", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "返回结果",
+      "parameters": { "sql": "SELECT order_no, status, amount FROM orders WHERE order_no = #{msg.pathParams.id} AND status <> 'deleted'" } },
+    { "key": "found", "bundle": "buildify/core", "name": "IfNode", "summary": "找到订单",
+      "parameters": { "type": "expression", "expression": "msg.output.rowCount > 0" } },
+    { "key": "missing", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "订单不存在",
+      "parameters": { "responseType": "custom", "outputType": "json",
+        "options": { "responseStatusCode": 404 }, "jsonValue": { "code": "ORDER_NOT_FOUND" } } },
+    { "key": "reply", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "返回订单",
       "parameters": { "responseType": "custom", "outputType": "json",
         "jsonValue": { "code": 200, "data": "={{msg.output.data}}" } } }
   ],
-  "edges": [["api", "find"], ["find", "reply"]]
+  "edges": [["api", "find"], ["find", "found"], ["found", "reply", "True"], ["found", "missing", "False"]]
 }
 ```
 
 - 宏展开成触发器（单方法、`responseMode=WebhookNode`、CORS 关闭）+ 校验 + 校验不通过的 400 应答（接 `Failure`，目录里有 `Invalid` 时接 `Invalid`）+ 每个还空着 Failure 的节点就近一份 500 应答；`["api", "find"]` 自动接在校验通过之后。要整条接口共用一个 500 应答写 `"errorShared": true`。规则见 [http.md](http.md)。
 - 中间只放真正干活的节点（查库、调接口）。返回值只是拼几个字段时直接写在应答的 `jsonValue` 里（如 `{ "code": 200, "data": { "id": "={{msg.pathParams.id}}" } }`），不要另加一个只拼字段的 JS 节点。
-- 宏用到的触发器、校验、应答节点 build 会自己补拉目录，`catalog.mjs fetch` 只列宏以外的节点（这里是 `ExecuteSqlNode`）；要改应答参数时再把 `WebhookResponseNode` 一起拉上。
+- 按 [需求示例](design.md) 假设订单号唯一，状态非空，返回的 `data` 为数组。先核对 `ExecuteSqlNode`、`IfNode` 和 `WebhookResponseNode`，特别是判断节点是否透传查询结果。若判断会覆盖 `output`，先把查询数据保存到可透传的字段并调整应答引用。业务查空走 404，技术失败走宏的 500。
 - 同一资源还要 POST（如创建订单）时再写一个宏，另起一段或另建一条流程，见第 5 节，不要按 `msg.method` 分流。
 - 认证写宏的 `auth`，凭证写在宏节点的 `credentials`（槽 `httpBasicAuth` / `apiKey` / `jwtAuth`），按凭证三选一。
 - `jsonValue` 是 `JsonExpressionInput`：整字段 `"={{msg.xxx}}"` 保留类型，要拼字符串才写 `"=[{{msg.type}}] {{msg.title}}"`。改成纯文本响应（`outputType: text`，字段 `textValue`）时变量写 `{{msg.title}}`。
-- 试跑用 `trial.mjs --cases`，会先测访问地址，再按用例发请求，见 [http.md](http.md)；写法见 [design.md](design.md)「验收用例」。只改显示时默认不试跑。
+- 配套 [验收用例](acceptance.md) 覆盖查询成功、查空、非法输入。访问地址与试跑见 [http.md](http.md)。
 
 ## 3. 条件分支：必要时复制节点
 
 ```json
 {
   "nodes": [
-    { "key": "hook", "bundle": "buildify/core", "name": "WebhookTriggerNode", "summary": "接收请求",
-      "parameters": { "path": "/check", "methods": ["POST"],
-        "options": { "cors": { "enabled": false, "allowedOrigins": "*", "allowedMethods": ["POST"] } } } },
+    { "key": "hook", "http": { "method": "POST", "path": "/check",
+      "validate": ["body.amount", ["body.amount", "type", "number"], ["body.amount", "min", 0]] } },
     { "key": "if", "bundle": "buildify/core", "name": "IfNode", "summary": "金额超限",
       "parameters": { "type": "expression", "expression": "msg.body.amount > 1000" } },
     { "key": "ok", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "通过返回",
@@ -93,14 +97,13 @@ spec 规则：
     { "key": "no", "bundle": "buildify/core", "name": "WebhookResponseNode", "summary": "拒绝返回",
       "parameters": { "responseType": "custom", "outputType": "json", "jsonValue": { "pass": false } } }
   ],
-  "edges": [["hook", "if"], ["if", "no", "True"], ["if", "ok", "False,Failure"]]
+  "edges": [["hook", "if"], ["if", "no", "True"], ["if", "ok", "False"]]
 }
 ```
 
 - IfNode 的出口是 `True` / `False` / `Failure`（label「是」/「否」/「失败」），`BooleanExpressionInput` 直接写 SpEL，不要 `{{ }}` 和 `=` 前缀。
-- 两条支路都要应答时各放一个 `WebhookResponseNode`（两个 key）：应答节点只接一条入边，入边多于 1 条就是收口节点，build 会拆开并报 WARNING。同一个上游的几个出口接同一个应答时写在一条边里（`"False,Failure"`），这仍算一条入边。
+- 本例假设非负金额严格大于 1000 时拒绝。用 999、1000、1001 核对 `pass` 依次为 true、true、false。缺金额或类型错误时返回 400，判断执行失败由宏返回 500。每条业务支路各接一颗应答。
 - 想让某个出口的分支在左（`TB`）或上（`LR`），就把它的边写在前面。
-- 这是分支写法示例。HTTP 入口优先用第 2 节的 `http` 宏，不要手写触发器；跨域默认关闭，不要把 `allowedOrigins` 写成 `*`。
 
 ## 4. 改已有流程
 
@@ -235,4 +238,4 @@ node $S/ship.mjs flow.json -p "$PROJ" -w "$WF"   # check + validate + save-draft
 - 校验节点的出口以目录为准：这里按只有 `Success` / `Failure` 写，不合法走 `Failure` 回 400；目录里有 `Invalid` 时改成 `["check", "bad", "Invalid"]`，再加一条 `["check", "txFail", "Failure"]`。
 - 手写触发器时 Failure 要自己接：这里事务、回查、判断的 `Failure` 都指向同一个 500 应答。它是收口节点，build 默认按来源各复制一份，每份只接一条入边，线不会拉到主链尽头。用 http 宏时这一步自动完成。
 - 扣库存、建单之外还要调支付等外部系统时，外部调用放在事务之后，按 [data-consistency.md](data-consistency.md)「跨系统」先记状态再调用。
-- 汇报「数据一致性」一行：事务范围是扣库存和建单，幂等键 `order_no`，失败返回 500 且不改数据。
+- 本例约定同一订单号始终代表同一请求。若同号不同商品或数量要拒绝，回查后先比对请求内容再决定返回。事务报错时扣库存和建单一起回滚。提交后回查或判断失败也可能返回 500，此时订单可能已经生效，应按原订单号核实结果。

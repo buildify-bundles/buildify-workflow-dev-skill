@@ -880,6 +880,7 @@ console.log([r.checked,r.updateAvailable,r.required,r.notes.length>0].join(','))
 check_update "update-check 有新版本" version-newer.json "url,true,false,true"
 check_update "update-check 低于 minVersion" version-required.json "url,true,true,true"
 check_update "update-check 取不到不报错" missing.json "failed,false,false,false"
+expect 0 "本地安装、同版变更、备份隔离、入口冲突和防降级" node "$FIX/test-install.mjs" "$OUT"
 
 # 校验节点只有 Success / Failure 的目录：400 接 Failure，不再给校验节点接 500
 cp -R "$FIX/catalog" "$OUT/catalog2"
@@ -960,7 +961,7 @@ cat >"$OUT/timer.json" <<EOF
 EOF
 expect 0 "定时流程画布" node "$HERE/build.mjs" "$OUT/timer.json" -o "$OUT/timer-flow.json" --dir "$FIX/catalog"
 echo '[{"name":"统计出 3 条","expect":[{"node":"统计","exit":"Success","path":"count","value":3},{"node":"统计","path":"count","op":"gte","value":1}],"notRun":["告警"]}]' >"$OUT/timer-ok.json"
-echo '[{"name":"统计出 5 条","expect":[{"node":"统计","path":"count","value":5}]},{"name":"走了告警","expect":[{"node":"告警","path":"count","value":3}]},{"name":"没告警","notRun":["告警"]}]' >"$OUT/timer-bad.json"
+echo '[{"name":"统计出 5 条","expect":[{"node":"统计","path":"count","value":5}]},{"name":"走了告警","expect":[{"node":"告警","path":"count","value":3}]},{"name":"没告警","expect":[{"node":"统计","path":"error","op":"notExists"}],"notRun":["告警"]}]' >"$OUT/timer-bad.json"
 echo '[{"name":"只有执行","expect":[{"node":"统计"}]}]' >"$OUT/timer-loose.json"
 echo '[{"name":"写错了","request":{},"expect":[{"node":"不存在"},{"node":"统计","path":"count","op":"like","value":1}]}]' >"$OUT/timer-typo.json"
 expect 0 "用例符合退出 0" trial "$OUT/timer-flow.json" --cases "$OUT/timer-ok.json"
@@ -987,13 +988,16 @@ says "只确认能跑通"
 
 cat >"$OUT/http-cases.json" <<'EOF'
 [{"name":"查到订单","request":{"pathParams":{"id":"1001"}},
-  "expect":[{"node":"返回结果","path":"output.statusCode","value":200},{"node":"返回结果","path":"pathParams.id","value":"1001"}],
+  "expect":[{"node":"返回结果","path":"output.statusCode","value":200},{"node":"返回结果","path":"output.body.id","value":"1001"}],
   "notRun":["参数错误"]},
  {"name":"编号不合法被拦下","request":{"pathParams":{"id":"abc"}},
-  "expect":[{"node":"参数错误","path":"output.statusCode","value":400}],
+  "expect":[{"node":"参数错误","path":"output.statusCode","value":400},{"node":"参数错误","path":"output.body.errors.0.field","value":"pathParams.id"}],
   "notRun":["返回结果"]}]
 EOF
 : >"$FAKE_CLI_LOG"
+expect 0 "不传项目和服务器也能离线检查用例" node "$HERE/trial.mjs" "$OUT/two-exit.json" --cases "$OUT/http-cases.json" --check-only
+expect 0 "业务路径和验收反例" node "$FIX/test-acceptance.mjs" "$OUT"
+runs 0 "用例预检没有试跑"
 expect 0 "HTTP 用例全部符合" trial "$OUT/two-exit.json" --cases "$OUT/http-cases.json"
 says "验收: ✓ 查到订单；✓ 编号不合法被拦下（2/2 符合）"
 says "output.statusCode"

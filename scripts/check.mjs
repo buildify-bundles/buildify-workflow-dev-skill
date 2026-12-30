@@ -6,6 +6,7 @@
  *                          [--baseline draft.json] [--max-crossings N]
  *
  * 可读性（只报 WARNING，--fix 不改）：
+ *   路径检查  提示缺少触发器、任何入口都走不到的节点、等待应答却无法走到应答的路径
  *   收口节点  入边多于 1 条的 WebhookResponseNode，或入边全是 Failure 的节点，列出来源
  *   连线交叉  按坐标估算正向边的交叉数，超过 --max-crossings（默认 0）或比 --baseline 底稿多时报，点名交叉最多的边
  *
@@ -22,6 +23,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { CatalogError, catalogDir, catalogFile, fetchBundle, loadNodes } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
 import { crossingWarnings, crossings, mergeWarnings } from './lib/readability.mjs'
+import { pathWarnings } from './lib/paths.mjs'
 
 const DECORATION_TYPES = new Set(['text', 'comment', 'notes'])
 const ICON_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(svg|png|jpe?g|gif|webp)$/i
@@ -401,6 +403,7 @@ async function main() {
   checkNodes(execNodes, catalog, report, args.fix)
   const baseline = args.baseline ? crossings(readCanvas(args.baseline)) : null
   for (const { where, message } of [
+    ...pathWarnings(flow),
     ...mergeWarnings(flow),
     ...crossingWarnings(flow, { maxCrossings: args.maxCrossings, baseline }),
   ]) report.warn(where, message)

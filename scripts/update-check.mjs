@@ -2,7 +2,8 @@
 /**
  * 检查本 skill 有没有新版本：本地 ../version.json 对比仓库 main 分支上的 version.json。
  *
- *   node scripts/update-check.mjs [--force] [--url URL]
+ *   node scripts/update-check.mjs [--local | --force] [--url URL]
+ * --local 只显示当前脚本所在的实际目录和本地版本，不读缓存或远端。
  *
  * 先读 GitHub raw，失败再读 Gitee raw，每个 3 秒超时；结果缓存 24 小时
  * （~/.cache/buildify/workflow-dev-update.json），--force 跳过缓存。
@@ -26,15 +27,17 @@ const SOURCES = [
   ['github', 'https://raw.githubusercontent.com/buildify-bundles/buildify-workflow-dev-skill/main/version.json'],
   ['gitee', 'https://gitee.com/buildify/buildify-workflow-dev-skill/raw/main/version.json'],
 ]
-const USAGE = 'usage: node scripts/update-check.mjs [--force] [--url URL]\n'
+const USAGE = 'usage: node scripts/update-check.mjs [--local | --force] [--url URL]\n'
 
 function parseArgs(argv) {
-  const args = { force: false, url: null }
+  const args = { local: false, force: false, url: null }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') {
       process.stdout.write(USAGE)
       process.exit(0)
+    } else if (arg === '--local') {
+      args.local = true
     } else if (arg === '--force') {
       args.force = true
     } else if (arg === '--url' && argv[i + 1]) {
@@ -111,7 +114,7 @@ async function main() {
   const result = {
     current, latest: null, updateAvailable: false, required: false, notes: [], date: null, skillDir: SKILL_DIR, checked: 'skipped',
   }
-  if (process.env.BUILDIFY_SKILL_NO_UPDATE_CHECK === '1' && !args.url) return result
+  if (args.local || (process.env.BUILDIFY_SKILL_NO_UPDATE_CHECK === '1' && !args.url)) return result
 
   const { data, checked } = await remoteManifest(args)
   result.checked = checked

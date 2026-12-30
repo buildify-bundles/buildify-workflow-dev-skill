@@ -15,7 +15,7 @@ description: >-
 - GitHub：<https://github.com/buildify-bundles/buildify-workflow-dev-skill>
 - 备用（GitHub 连不上或超时）：<https://gitee.com/buildify/buildify-workflow-dev-skill>
 
-唯一必须由用户提供的是 buildify-cli 密钥（控制台「系统设置 → API Keys → buildify-cli 密钥」创建，见第 5 步）。其余只在下面明确写了「停下问」的情况才问。
+只同步本地版本、更新 Skill 或排查旧版时，完成步骤 1–3 和技能验证即可。首次配置平台访问时再处理 CLI 和密钥。
 
 ## 规则
 
@@ -31,7 +31,7 @@ description: >-
 
 **范围**：用户说了「当前仓库 / 项目级 / 团队共享」才装到仓库里，否则一律**全局**。
 
-**已经装过**：先在下表所有目录（全局和当前仓库）里找 `buildify-workflow-dev/SKILL.md`。找到就**原地更新那一份**，不要再装一份新的。更新前记下旧版本：读那一份里的 `version.json` 的 `version`，没有这个文件就记为「未知」。
+**已经装过**时先定位本次实际使用的客户端和范围。查看客户端列出的完整 Skill 路径，再检查该客户端全局和当前项目的 `skills/*/SKILL.md`，按 frontmatter 的 `name` 识别同名副本。记录各目录和 `version.json` 版本，检查旧名 `buildify-flow-dev`、`.bak-*` 及软链接。更新当前范围的正式目录，避免选中另一个客户端、备份目录或在项目和全局之间装错。两处同时存在且用户没指定时优先当前会话加载的正式路径。项目内团队维护的固定版本单独说明。
 
 `DEST` = 下表目录 + `buildify-workflow-dev`。Windows 把 `~` 换成 `%USERPROFILE%`。
 
@@ -53,73 +53,37 @@ description: >-
 - Cursor 的系统提示里有用户个人的 Agent Store 时，全局再同步一份到该 store 的 `skills/buildify-workflow-dev/`。
 - 只装你自己这个客户端。本机还有其他客户端时不要顺手装，在汇报里列出来，用户要再装。
 
-## 2. 取文件
+## 2. 准备要安装的版本
 
-先 `mkdir -p "$(dirname "$DEST")"`，再按 `DEST` 的现状处理：
+先取得完整的源目录 `SRC`，在扫描目录之外验证后再替换。`DEST` 始终指向正式入口。备份、暂存、失败下载都放在所有 `skills` 目录之外，目录改名后仍含 `SKILL.md` 会被识别。
 
-| `DEST` 现状 | 做法 |
-|---|---|
-| 不存在 | 克隆，见下 |
-| 是 git 仓库，origin 是 GitHub 或 Gitee 那两个地址（含 `git@` 形式） | GitHub：`git -C "$DEST" pull --ff-only`；Gitee：`git -C "$DEST" -c protocol.version=1 pull --ff-only`。失败（有本地改动、分叉，或报 `protocol` / `unsupported`）就按下一行处理 |
-| 是本 skill 的旧副本（`SKILL.md` 里 `name: buildify-workflow-dev`），但不是 git 仓库或 pull 失败 | 整个目录改名为 `"$DEST.bak-$(date +%Y%m%d%H%M%S)"` 备份，再重新克隆，汇报里写备份路径 |
-| 是 git 仓库但 origin 是别的地址，或里面是别的东西 | **停下问用户**，不要覆盖，也不要改 remote |
-
-克隆只用 `https://` 地址，不要用 `git://` 或 `git@gitee.com:`。Gitee 不支持 git 协议 v2，克隆时加 `-c protocol.version=1`（只对这一条命令生效，不要改用户的 git 配置）。有 `git` 就先 GitHub 浅克隆，失败再 Gitee 浅克隆，浅克隆还失败就去掉 `--depth 1` 完整克隆一次。每次重试前，`$DEST` 存在但里面没有 `SKILL.md` 时，先删掉这个半成品目录：
+- **本地安装、同步工作区修改**时直接使用用户指定的本地源码目录，包含未提交的修改。先检查 `SKILL.md` 和 `version.json`。不要切到远端 main 或另一个已安装副本。
+- **从远端安装或更新**时，优先把 GitHub 的 main 浅克隆到新临时目录。失败用 Gitee，单次命令加 `-c protocol.version=1`。每次尝试用新的空目录。对比预期版本与源码版本，旧镜像落后时改用其他来源。下载失败保留可用安装。
+- **只排查旧版本**时先查本地目录和内容差异。未要求修改时只运行下节的 `--check`。
 
 ```bash
-[ -d "$DEST" ] && [ ! -f "$DEST/SKILL.md" ] && rm -rf "$DEST"
-git clone --depth 1 https://github.com/buildify-bundles/buildify-workflow-dev-skill.git "$DEST" \
-  || { [ -d "$DEST" ] && [ ! -f "$DEST/SKILL.md" ] && rm -rf "$DEST"
-       git -c protocol.version=1 clone --depth 1 https://gitee.com/buildify/buildify-workflow-dev-skill.git "$DEST"; } \
-  || { [ -d "$DEST" ] && [ ! -f "$DEST/SKILL.md" ] && rm -rf "$DEST"
-       git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev-skill.git "$DEST"; }
+git clone --branch main --depth 1 https://github.com/buildify-bundles/buildify-workflow-dev-skill.git "$SRC"
+# Gitee 备用，先将 SRC 指向另一空目录
+git -c protocol.version=1 clone --branch main --depth 1 https://gitee.com/buildify/buildify-workflow-dev-skill.git "$SRC"
 ```
 
-报错里出现 `protocol`、`unsupported`，或者实际请求的地址被改写成 `git://` / `git@`（用户 git 配置里有 `url.*.insteadOf`）时，不改用户的 git 配置，直接走下面的下载。
+没有 git 或克隆失败时，下载 [GitHub main 压缩包](https://codeload.github.com/buildify-bundles/buildify-workflow-dev-skill/tar.gz/refs/heads/main)，解压到独立临时目录，以直接包含 `SKILL.md` 的目录为 `SRC`。还失败时从 `https://gitee.com/buildify/buildify-workflow-dev-skill/raw/main` 先取 `install-files.txt`，再按清单逐个取文件并保留相对路径。只接受清单内的普通相对文件路径，拒绝绝对路径和 `..`。逐个下载时核对前后版本一致，所有文件到齐再安装。
 
-没有 `git`，或上面三次克隆都失败时，先下 GitHub 压缩包，不要让用户去装 git：
+## 3. 安装并核实生效路径
+
+Node 18+ 用**源目录**的安装脚本。下面是 Codex 全局示例，实际用步骤 1 确认的目标。
 
 ```bash
-mkdir -p "$DEST" && curl -fsSL --max-time 60 \
-  https://codeload.github.com/buildify-bundles/buildify-workflow-dev-skill/tar.gz/refs/heads/main \
-  | tar -xz -C "$DEST" --strip-components 1
+DEST="$HOME/.agents/skills/buildify-workflow-dev"
+node "$SRC/scripts/install-local.mjs" --check "$DEST"
+node "$SRC/scripts/install-local.mjs" --apply "$DEST"
+node "$SRC/scripts/install-local.mjs" --check "$DEST"
 ```
 
-压缩包也下不来，就从 Gitee 逐个下载文件。不要下 Gitee 的 zip，匿名下载常常要求登录：
-
-```bash
-BASE=https://gitee.com/buildify/buildify-workflow-dev-skill/raw/main
-for f in SKILL.md README.md install.md version.json reference/cli.md reference/flow-json.md reference/expressions.md \
-         reference/recipes.md reference/comment-node.md reference/report.md reference/missing-bundle.md \
-         reference/layout-manual.md reference/credentials.md reference/http.md reference/workspace.md \
-         reference/data-consistency.md reference/alerts.md reference/update.md reference/design.md \
-         scripts/layout.mjs scripts/check.mjs scripts/catalog.mjs scripts/build.mjs scripts/result.mjs \
-         scripts/draft.mjs scripts/prepare.mjs scripts/ship.mjs scripts/trial.mjs scripts/release.mjs \
-         scripts/update-check.mjs scripts/lib/catalog-store.mjs scripts/lib/help.mjs scripts/lib/run.mjs \
-         scripts/lib/readability.mjs scripts/lib/cases.mjs \
-         scripts/vendor/dagre.min.js scripts/vendor/dagre.LICENSE; do
-  mkdir -p "$DEST/$(dirname "$f")" && curl -fsSL --max-time 60 "$BASE/$f" -o "$DEST/$f" || echo "下载失败 $f"
-done
-```
-
-压缩包和逐个文件装出来的副本以后更新时，就按「旧副本」那一行备份后重装。克隆后若多了一层 `buildify-workflow-dev-skill/`，把内容挪到 `DEST` 根下。
-
-## 3. 校验文件
-
-```bash
-grep -E '^name: buildify-workflow-dev$' "$DEST/SKILL.md"
-for f in version.json reference/cli.md reference/flow-json.md reference/expressions.md reference/recipes.md \
-         reference/comment-node.md reference/report.md reference/missing-bundle.md \
-         reference/layout-manual.md reference/credentials.md reference/http.md reference/workspace.md \
-         reference/data-consistency.md reference/alerts.md reference/update.md reference/design.md \
-         scripts/layout.mjs scripts/check.mjs scripts/catalog.mjs scripts/build.mjs scripts/result.mjs \
-         scripts/draft.mjs scripts/prepare.mjs scripts/ship.mjs scripts/trial.mjs scripts/release.mjs \
-         scripts/update-check.mjs scripts/lib/catalog-store.mjs scripts/lib/help.mjs scripts/lib/run.mjs \
-         scripts/lib/readability.mjs scripts/lib/cases.mjs \
-         scripts/vendor/dagre.min.js; do test -f "$DEST/$f" || echo "缺少 $f"; done
-```
-
-有缺失就换另一个来源重取一次；还缺就把路径和 `ls` 结果告诉用户，不要假装成功。
+- `--check` 只读。退出 0 表示清单文件逐个一致且该根目录只发现一个入口，已一致可跳过安装。退出 1 看差异和重复项，未知的同名副本或其他来源先保留并说明。退出 3 检查错误原因，再处理缺失文件或权限。
+- `--apply` 安装清单中的运行文件快照，原目录（含 Git 历史和本地修改）、同名时间戳备份和可核实来源的旧名副本完整移到 `~/.local/share/buildify/skill-backups/` 下独立目录。若跨文件系统，最后可另传同一磁盘上所有扫描范围以外的备份根目录。目标已是更高版本时停止降级。未知来源、软链接或用户单独定制的目录先核实。
+- 没有 Node 时按同样原则手动检查 `install-files.txt` 中的每个文件，核对源和目标版本，用同一磁盘的扫描范围外目录暂存、备份和切换。失败时恢复原目录。禁止用 `"$DEST.bak-…"` 在原位置旁保留旧入口。
+- 最后从**目标目录**重新读取 `SKILL.md` 和 `version.json`，用 `node "$DEST/scripts/build.mjs" --help` 验证脚本可用。复查当前项目和全局的重名入口。明确说明实际路径、源版本、目标版本、备份位置和剩余冲突。当前会话已读取旧说明时，重新读取正式入口及本次要用的参考文件，并把 `$S` 指向同一目录下的 `scripts`。新开会话后再核对客户端显示的入口。
 
 ## 4. 装 buildify CLI
 
@@ -172,7 +136,7 @@ buildify --json key test
 
 ## 6. 可选项：只检查，不安装
 
-- `node --version` ≥ 18：目录、生成画布、排版和检查脚本可用（不用 `npm install`），用 `bash "$DEST/scripts/smoke.sh"` 确认（离线，最后一行是「smoke: 全部通过」；逐个文件下载的副本没有 smoke.sh，改用 `node "$DEST/scripts/build.mjs" --help`）。没有或版本太低时不要装 Node，只在汇报里说：编排时改用手算坐标、人工核对边和图标。
+- `node --version` ≥ 18：目录、生成画布、排版和检查脚本可用（不用 `npm install`），源码包含测试时用 `bash "$SRC/scripts/smoke.sh"` 离线确认，运行文件快照用 `node "$DEST/scripts/build.mjs" --help`。没有或版本太低时不要装 Node，只在汇报里说：编排时改用手算坐标、人工核对边和图标。
 - 同一 skills 根目录下有没有 `buildify-bundle-dev/SKILL.md`。没有不用现在装：编排时缺软件包或节点，用户确认默认方案后再按 <https://buildify.cn/buildify-bundle-dev/install.md> 安装（旧版不支持建包时原地更新），由它建包、开发和发布。
 
 ## 7. 汇报
@@ -183,7 +147,7 @@ buildify --json key test
 | --- | --- |
 | 安装位置 | `/Users/me/.cursor/skills/buildify-workflow-dev`（新装 / 已更新 / 旧副本已备份到 …） |
 | Skill 版本 | `1.0.0`（新装 / 从 0.9.0 更新 / 已是最新），取自 `version.json`；有更新时附上 `notes` 要点 |
-| 来源 | GitHub git / Gitee git / GitHub 压缩包 / Gitee 逐个文件 |
+| 来源 | 本地源码 / GitHub git / Gitee git / GitHub 压缩包 / Gitee 逐个文件 |
 | buildify CLI | 已安装（uv tool）/ 已是最新 / 失败：原因 |
 | buildify-cli 密钥 | 可用（工作区名）/ 待配置：系统设置 → API Keys → buildify-cli 密钥 |
 | Node 18+ | 可用 / 没有，编排时手算坐标 |

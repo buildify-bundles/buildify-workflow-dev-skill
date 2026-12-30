@@ -30,12 +30,12 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 
 | `auth` | 凭证槽 | 何时 |
 |---|---|---|
-| `none` | 无 | 用户没要求校验，或内网 / 网关已经鉴权 |
+| `none` | 无 | 已确认允许匿名访问，或上游网关已经鉴权 |
 | `httpBasic` | `httpBasicAuth`（HttpBasicAuth） | HTTP Basic |
 | `apiKey` | `apiKey`（HeaderAuth） | 自定义 Header，含固定 Token、签名放在某个 Header 里但**不依赖原始报文体** |
 | `jwtAuth` | `jwtAuth`（JwtAuth） | `Authorization: Bearer` |
 
-按 IP 限制访问写 `"parameters": { "options": { "acl": … } }`，不要再单做一段 IP 判断。开了认证后凭证槽仍按三选一，不要自己挑一条。
+涉及受限数据或写入时先查现有接口的鉴权约定，访问范围不明时问清谁能调用。按 IP 限制访问写 `"parameters": { "options": { "acl": … } }`，不要再单做一段 IP 判断。开了认证后凭证槽仍按三选一，不要自己挑一条。
 
 **对不上表里的方式，再另做处理。** 微信支付、支付宝、Stripe 这类要按原始报文体验签的回调，`WebhookTriggerNode` 拿不到原始字节，不要写成 `apiKey` / `jwtAuth`，也不要在后面串验签节点。先找这个渠道自己的回调触发器；没有就按「环境里没有对应节点」做一个**触发器**（要求见 [missing-bundle.md](missing-bundle.md)「验签回调」）。选了「处理完再返回」时，Success 末端接核心包的 `WebhookResponseNode`。表单里没有 `authType`、需求也对不上上表、又不是原文验签时，才在触发器下游加一个真实存在的校验节点。
 
@@ -59,9 +59,9 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 node $S/trial.mjs flow.json -p "$PROJ" --worker "$WKR" -w "$WF" --cases cases.json [--profile P]
 ```
 
-脚本按顺序做完：本机 / 内网地址预检 → 按 `project workers` 的 `accessUrls` 顺序测连接 → 后台 test-run 并向 `BASE/@test/<path>` 发正常请求（路径参数、必填字段按校验规则填示例值）→ 有校验节点时再发一条不合法请求，确认被校验节点拦下。这只说明流程能跑通；**业务对不对用 `--cases cases.json` 核对**，每条用例发一次自己的请求，再比对节点出口和输出，写法见 [design.md](design.md)「验收用例」。每条 HTTP 用例要在 Webhook 应答节点上核对 `output.statusCode` 和 `output.body` 里的关键字段。试跑会写 `acceptance.json`，汇报里用 [report.md](report.md) 的验收证据表。只想换一条请求看看时用 `--request '{"body":{…}}'`。
+先用 `trial.mjs flow.json --cases cases.json --check-only` 检查 [验收用例](acceptance.md)。实际试跑时脚本先检查本机与内网地址、逐个探测 `accessUrls`，再为每条用例启动 test-run 并向 `BASE/@test/<path>` 发送请求。单入口有校验规则且用例未覆盖非法输入时，可能自动补发反例。多入口画布每条用例写明 `request.method` 和 `request.path`，按入口显式提供反例；一组用例涉及多个入口时只发列出的请求。写操作先确认测试数据与次数，按需加 `--no-invalid`。试跑结果写入 `acceptance.json`。单次诊断可用 `--request`。
 
 - **退出码 5（地址都不通或服务器离线）**：不要试跑，把输出里测过的地址和原因告诉用户，点选：我来填访问地址（选「其他」写上地址和端口，之后 `--base` 传入）/ 已处理，重新检测（推荐）/ 换一台服务器 / 先只保存草稿。「换一台」时新服务器还没绑定就先 `assign-workers`。用的不是控制台登记的地址时，汇报里提示到「节点管理」改访问地址。
 - **入站认证**：不要猜密钥、不要从凭证里取明文。请用户提供认证头后 `--header "Authorization: Bearer …"`，或加 `--manual`，脚本打印测试地址等用户自己调用。
-- 测试环境由引擎先回「消息已经接收到」，调用方看不到业务正文；`WebhookResponseNode` 会在 payload 写入 `output` 预览（`output.statusCode`、`output.body` 等），验收用例核对这里。要看某个节点的输出用 `result.mjs test-run test-run.json --flow flow.json --node <id 或 summary> --path output.body`，不要把整份响应读进对话。
+- 测试环境由引擎先回「消息已经接收到」，调用方看不到业务正文；`WebhookResponseNode` 会在 payload 写入 `output` 预览（`output.statusCode`、`output.body` 等），验收用例核对这里。要看某个节点的输出用 `result.mjs test-run test-run-case-1.json --flow flow.json --node <id 或 summary> --path output.body`，不要把整份响应读进对话。
 - 按 [report.md](report.md)「试跑后」汇报：验收一行、证据表、不合法请求是否被拦下。新建或改业务时，没有 `cases.json` 或未核对业务结果时不要发布。只改显示、且流程已经试跑通过或已经发布过时，可以不试跑就发布，见 SKILL.md「发布与汇报」。

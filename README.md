@@ -2,7 +2,7 @@
 
 Agent Skill：用已安装的 Bundle 节点编排 Buildify 工作流。
 
-与 `buildify-bundle-dev` 分工：那个是「做节点」，这个是「用节点编流程」。编排时发现没有对应的软件包或节点，会先告诉你不存在，并给出默认方案：按 `buildify-bundle-dev` 规范、对接服务的官方文档实现，附带软件包名称和图标。新建三方 HTTP 软件包时，默认按官方常用接口做约 3–8 个专用节点，再加一个通用调用；已有包只缺某个节点时，只补这一个，或继续用包里已有的通用调用。你确认一次后（已经说过「直接做」就不再问），它检查本机有没有 `buildify-bundle-dev`（没有或版本旧就按 <https://buildify.cn/buildify-bundle-dev/install.md> 安装或更新），用它创建软件包、开发和发布，然后回来接着编排。不用你去控制台建软件包。
+Agent 从业务目标和用户样例推导每条分支应该做什么、不能做什么，再用实际安装的节点编排。优先使用专用节点、同包通用调用或能完整覆盖需求的 HTTP 节点。能力确实缺失时，说明方案并确认后交给 `buildify-bundle-dev` 补齐，再回到流程编排。
 
 技能目录名是 `buildify-workflow-dev`，仓库名是 `buildify-workflow-dev-skill`。装好后根目录必须直接有 `SKILL.md`（`name: buildify-workflow-dev`）。
 
@@ -45,8 +45,9 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 
 | 文件 | 内容 |
 |---|---|
-| `SKILL.md` | 主入口（约 130 行）：编排清单、省 token 规则、按任务读取、脚本速查、spec 规则、缺软件包或节点时的处理、校验、发布 |
-| `reference/design.md` | 先复述、需求卡、业务步骤怎么选节点、容易选错的场景、验收用例与显示类改动 |
+| `SKILL.md` | 根据交付阶段选择设计、编排、验收、发布或管理操作 |
+| `reference/design.md` | 需求澄清、分支决策、选节点、跨步骤数据和动作次数检查 |
+| `reference/acceptance.md` | 从业务规则编写用例，按结果、禁止动作和实际输出验收 |
 | `reference/workspace.md` | 密钥、工作区、项目、流程、服务器的选择与切换（配合 `prepare.mjs`），把流程复制到别的项目 |
 | `reference/recipes.md` | spec 骨架：定时拉取推送、HTTP 接口（http 宏）、条件分支、改已有（`draft.mjs`）、分组与多段、事务与幂等 |
 | `reference/data-consistency.md` | 写数据的流程：事务、并发条件更新、跨系统补偿、幂等 |
@@ -64,15 +65,15 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 | `install.md` | 把 `buildify-workflow-dev` 装到各客户端 skills 目录 |
 | `scripts/prepare.mjs` | 步骤 1–3 一次跑完：并行查密钥、版本、工作区、项目、服务器、凭证、同名流程；`--pin` 写 `.buildify-project` 固定项目 |
 | `scripts/catalog.mjs` | `find` 多关键词搜包；`fetch` 拉节点目录、表单、出口存进持久缓存并打印摘要（`--hints` 带字段说明）；`doc` 整份文档缓存后按 `--node` / `--section` 只打印一节；`cache [--clear]` 查看或清理缓存。`node scripts/catalog.mjs fetch -b buildify/core -n HttpRequestNode,JsFunctionNode` |
-| `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库、JS 里写循环或必填校验）；`--base` 改已有草稿。格式看 `node scripts/build.mjs --help` |
+| `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库、JS 里写循环或必填校验）；`--base` 改已有草稿，`--offline` 仅使用本地目录。格式看 `node scripts/build.mjs --help` |
 | `scripts/draft.mjs` | 把 `get-draft` 输出整理成 spec 视图（节点 id、改过的参数、边），改已有流程时代替读原始画布 |
 | `scripts/ship.mjs` | check → validate → 新建（可选）→ save-draft，一步完成 |
-| `scripts/trial.mjs` | 试跑；HTTP 流程自动测访问地址、发正常和不合法两条请求；`--cases cases.json` 核对业务值并写 `acceptance.json` 作证据 |
+| `scripts/trial.mjs` | 用 `--cases cases.json --check-only` 离线预检。实际试跑时去掉 `--check-only`，按用例核对业务值并写 `acceptance.json` |
 | `scripts/release.mjs` | 生成默认版本号；deploy --wait 并打印发布摘要 |
 | `scripts/layout.mjs` | 排版脚本。`node scripts/layout.mjs flow.json [--direction TB\|LR] [--group <分组 id>] [-o out.json] [--check]` |
 | `scripts/check.mjs` | 保存前检查：一对节点一条边、边 `id`、出口数组与 `name` / `label`、节点图标对照目录。`node scripts/check.mjs flow.json --fetch [--fix]` |
 | `scripts/result.mjs` | 整理 validate / test-run / deploy 的输出，写回顶层 `errors`。`node scripts/result.mjs validate validate.json --flow flow.json --write-errors` |
-| `scripts/lib/catalog-store.mjs`、`scripts/lib/help.mjs`、`scripts/lib/run.mjs`、`scripts/lib/readability.mjs`、`scripts/lib/cases.mjs` | 目录缓存与 CLI 调用、`--help` 输出、脚本互相调用、收口与交叉检查、验收用例核对，上面几个脚本共用 |
+| `scripts/lib/catalog-store.mjs`、`scripts/lib/help.mjs`、`scripts/lib/run.mjs`、`scripts/lib/readability.mjs`、`scripts/lib/paths.mjs`、`scripts/lib/cases.mjs` | 目录缓存与 CLI 调用、`--help` 输出、脚本互相调用、收口与交叉检查、路径可达性、验收用例核对，上面几个脚本共用 |
 | `version.json`、`scripts/update-check.mjs` | 版本号与更新检查：对比本地和仓库 `main` 上的 `version.json`，有新版本时 Agent 提示一句。`node scripts/update-check.mjs [--force]` |
 | `scripts/smoke.sh`、`scripts/fixtures/` | 离线冒烟测试：`bash scripts/smoke.sh`（改脚本后跑） |
 | `scripts/vendor/` | 内置的 `@dagrejs/dagre` 1.1.4（MIT，见 `dagre.LICENSE`），脚本不用 `npm install` |
@@ -92,7 +93,17 @@ buildify --json key test
 
 ## 更新
 
-Agent 每次开始编排时跑 `scripts/update-check.mjs`：先读 GitHub raw 上的 `version.json`，失败再读 Gitee，每个 3 秒超时，结果缓存 24 小时（`~/.cache/buildify/workflow-dev-update.json`）。有新版本时开头提示一句并照常编排；本地低于 `minVersion` 时先停下请你确认更新。说「更新 skill」，Agent 就在原目录 `git pull --ff-only`（不是 git 副本就备份后重装）。网络不通时不提示，也不影响编排；设置 `BUILDIFY_SKILL_NO_UPDATE_CHECK=1` 可关闭检查。
+编排时 `prepare.mjs` 检查远端版本，结果缓存 24 小时。`node scripts/update-check.mjs --force` 跳过远端版本缓存，`--local` 只读脚本所在目录和本地版本。设置 `BUILDIFY_SKILL_NO_UPDATE_CHECK=1` 可关闭自动联网检查。
+
+本地开发时，在本仓库运行以下命令即可同步当前工作区的修改。示例目标为 Codex 全局目录。只检查时使用 `--check`。
+
+```bash
+node scripts/install-local.mjs --apply "$HOME/.agents/skills/buildify-workflow-dev"
+node scripts/install-local.mjs --check "$HOME/.agents/skills/buildify-workflow-dev"
+node "$HOME/.agents/skills/buildify-workflow-dev/scripts/update-check.mjs" --local
+```
+
+安装脚本按 `install-files.txt` 复制运行文件并逐个比较内容，同版本的修改也能发现。原安装目录和可识别的旧备份完整保存在 `~/.local/share/buildify/skill-backups/`。新版以独立快照运行，后续本地修改需再次同步。添加运行文件时同步更新清单。客户端仍加载旧版时，检查当前项目是否还装有同名或旧名副本，并新开对话核对加载路径。
 
 ### 发布新版本（维护者）
 
@@ -140,4 +151,10 @@ raw.githubusercontent 有约 5 分钟 CDN 缓存，加上本地 24 小时缓存�
 
 ### Agent 会怎么做
 
-Agent 会先用你的话复述目标和交付，再整理需求卡，按业务步骤选节点并生成画布，按验收用例试跑并附证据表（已核对与未验证分开写）汇报，确认版本号后发布；只有会改变交付的歧义、或缺规则、服务器、凭证时才问你。只改排版、分组、批注、节点标题这类显示、不影响业务时，默认不重新试跑，除非你说要试跑。新建流程时每次都会让你点选项目（上次用的排第一），本机存了多个工作区的密钥时选项写成「工作区 / 项目」（工作区用控制台里的名称），不会默认建到当前工作区；创建前会说明建到哪个工作区和项目。要换项目或工作区直接说「换到 X 项目」「换到 emag 工作区」。默认竖排、不写接口文档和批注、只有特别复杂的流程才按功能模块分组；新建或改业务时试跑通过后发布，只改显示时保存后确认发布。要改就在需求里说「横排」「写一份接口文档」「按模块分组」「只保存草稿」「改完再试跑」。
+Agent 会先核实数据来源和业务口径，给出关键分支和验收场景。比如「库存不足」应回答 409，「扣库存执行失败」应走技术异常分支。遇到会改变交付的缺口时，用具体例子向你确认。
+
+新建或改业务时，Agent 会检查画布路径，按用例试跑，展示期望、实际和未验证项，确认版本号后发布。只改排版、分组、批注、节点标题时默认跳过重测。可以明确要求「先只给方案」「只生成本地画布」「只保存草稿」或「改完再试跑」。
+
+项目优先采用你指定的项目、仓库绑定、本次已选项目或唯一可用项目。多工作区且目标不明确时会让你选「工作区 / 项目」。画布默认竖排，复杂流程按模块分组。可指定横排、批注或接口文档。
+
+已有 `cases.json` 若只写了 `notRun`，请补上期望的业务字段。等待 HTTP 应答的用例要在同一应答节点核对具体状态码和正文业务字段，空响应、文件和重定向只要求状态码。多入口用例还要指定请求方法与路径。见 [验收示例](reference/acceptance.md)。

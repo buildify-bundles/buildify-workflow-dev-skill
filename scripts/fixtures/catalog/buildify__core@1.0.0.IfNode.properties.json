@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "data": {
+    "bundleName": "buildify/core", "bundleVersion": "1.0.0", "name": "IfNode",
+    "schema": {
+      "defaultValue": { "type": "expression", "expression": "true" },
+      "properties": [
+        { "name": "type", "uiComponent": "Select", "options": [{ "value": "expression" }] },
+        { "name": "expression", "uiComponent": "BooleanExpressionInput", "required": true }
+      ]
+    }
+  }
+}

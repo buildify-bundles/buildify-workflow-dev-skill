@@ -61,10 +61,11 @@ async function testRun(flow) {
       let body = input
       if (params.responseType === 'msg') body = input
       else if (params.responseType === 'custom' && params.outputType === 'json' && params.jsonValue != null) {
-        const raw = String(params.jsonValue)
-        if (raw.includes('pathParams')) body = input.pathParams ?? input
-        else if (raw.includes('={{msg}}') || raw.trim() === '={{msg}}') body = input
-        else body = input
+        if (params.jsonValue === '={{msg.pathParams}}') body = input.pathParams
+        else if (typeof params.jsonValue === 'object') {
+          body = { ...params.jsonValue }
+          if (body.errors === '={{msg.output.errors}}') body.errors = input.output?.errors
+        }
       }
       payload = {
         ...input,

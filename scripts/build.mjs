@@ -2,7 +2,7 @@
 /**
  * 按一份简表（spec）生成画布 flow.json，字段从目录缓存里补齐，最后调用 layout.mjs 排版。
  *
- *   node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch [--profile NAME]]
+ *   node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch | --offline] [--profile NAME]
  *                          [--no-defaults] [--no-layout] [--max-crossings N]
  *
  * spec 只写业务内容：
@@ -22,7 +22,7 @@
  *       ["cron", "http"],                                     // 默认出口 Success
  *       ["http", "alarm", "Failure"],
  *       ["a", "b", "Success,Failure"],                        // 多个出口接同一下游，合成一条边
- *       { "from": "a", "to": "b", "out": ["Failure"], "description": { "Failure": "查不到也继续" } }
+ *       { "from": "a", "to": "b", "out": ["Failure"], "description": { "Failure": "执行失败时告警" } }
  *     ],
  *     "remove": ["n-旧节点", "n-a_n-b"]                        // 只在 --base 时用：删节点（连同它的边）或删边
  *   }
@@ -40,14 +40,14 @@
  *   method 只写一个（GET 和 POST 各一个宏）；默认 responseMode=WebhookNode、CORS 关闭。确实没有入参写 "validate": []。
  *   400 应答接哪个出口看目录：ValidateNode 有 Invalid 就接 Invalid（Failure 另接 500），只有 Success / Failure 就接 Failure。
  *   边从宏 key 出发（默认出口）时自动接在校验通过之后；宏生成的节点 key 是 <key>.validate、<key>.invalid、<key>.error。
- *   宏生成的节点类型缺目录缓存时自动拉取，catalog.mjs fetch 只列宏以外的节点。
+ *   宏生成的节点类型缺目录缓存时自动拉取。--offline 仅使用本地目录，缺少宏的表单或出口时也只报告缺项。
  *
  * 脚本补齐：`n-` + nanoid 的节点 id、`{source}_{target}` 的边 id、目录里的 bundleVersion / icon / label / isTrigger、
  * 表单默认值、边上整份 relation 对象、凭证同时写进 data.credentials 与 parameters、分组框（背景、边框和名称同色，去掉红色系；不写透明度、边框样式、宽度和名称边框）、多段粗略原点、
  * 顶层 direction / errors / viewport。出口名、参数键、凭证槽不在目录里时报 ERROR 并且不写文件。
  * WARNING（都要看）：按显示条件算出的必填没填、凭证槽没绑、表达式写法、JS 下游误用 msg.output、summary 超长、
  * SQL 用 ${} 拼请求值、UPDATE / DELETE 没有 WHERE、多个节点分别写库（要一起成功就放进 TransactionExecuteNode）、
- * HTTP 接口有出口走不到 Webhook 响应（调用方会挂到超时）、收口节点、连线交叉（排版后按坐标估算）、
+ * 触发器无法到达的节点、HTTP 接口有出口走不到 Webhook 响应、收口节点、连线交叉（排版后按坐标估算）、
  * JS 里写了固定次数或 while 循环、手写入参必填校验（提示改用 If / Range / ValidateNode，确实是纯计算可以保留）。
  *
  * 收口节点 = 入边多于 1 条的 WebhookResponseNode，或入边全是 Failure 的节点。本次新建的收口节点默认按 perSource 拆开：
@@ -82,9 +82,10 @@ import {
 } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
 import { crossingWarnings, crossings, mergeNodes, mergeWarnings } from './lib/readability.mjs'
+import { pathWarnings, reachableIds, waitsForResponse } from './lib/paths.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const USAGE = 'usage: node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch [--profile NAME]] [--no-defaults] [--no-layout] [--max-crossings N]\n'
+const USAGE = 'usage: node scripts/build.mjs spec.json -o flow.json [--base draft.json] [--dir DIR] [--fetch | --offline] [--profile NAME] [--no-defaults] [--no-layout] [--max-crossings N]\n'
 const DECORATION_TYPES = new Set(['text', 'comment', 'notes'])
 const SEGMENT_GAP = 1000
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -107,6 +108,7 @@ function parseArgs(argv) {
     else if (arg === '--base') args.base = value()
     else if (arg === '--dir') args.dir = value()
     else if (arg === '--fetch') args.fetch = true
+    else if (arg === '--offline') args.offline = true
     else if (arg === '--profile') args.profile = value()
     else if (arg === '--no-defaults') args.defaults = false
     else if (arg === '--no-layout') args.layout = false
@@ -119,6 +121,7 @@ function parseArgs(argv) {
   }
   if (!args.spec) fail(`缺少 spec 路径。${USAGE}`)
   if (!args.out) fail(`缺少 -o 输出路径。${USAGE}`)
+  if (args.offline && args.fetch) fail('--offline 和 --fetch 不能一起用')
   args.explicitDir = Boolean(args.dir)
   args.dir = catalogDir(args.dir, args.profile)
   return args
@@ -192,6 +195,7 @@ async function prepareCatalog(wanted, spec, args, macroNames = new Set()) {
       || !loadNodeFile(args.dir, entry.bundleName, version, name, 'relations')
     const absent = [...entry.nodes].filter(missing)
     if (absent.length) {
+      if (args.offline) throw new CatalogError(`离线目录缺少 ${entry.bundleName}@${version ?? '?'} 的 ${absent.join('、')}，请核对目录和版本`)
       if (!args.fetch && !absent.every(name => macroNames.has(`${entry.bundleName}\0${name}`))) {
         const profiles = !args.profile && !args.explicitDir
           ? [...new Set(absent.flatMap(name => profilesWithCache(entry.bundleName, version, name)))]
@@ -255,19 +259,6 @@ function nodesOfType(flow, name, bundleName, claimed) {
   return (flow?.nodes ?? []).filter(node => node?.data?.name === name && node?.data?.bundleName === bundleName && !claimed.has(node.id))
 }
 
-function reachableIds(flow, rootId) {
-  const seen = new Set([rootId])
-  const queue = [rootId]
-  for (const id of queue) {
-    for (const edge of flow?.edges ?? []) {
-      if (edge.source !== id || seen.has(edge.target)) continue
-      seen.add(edge.target)
-      queue.push(edge.target)
-    }
-  }
-  return seen
-}
-
 /**
  * --base 时把同一条接口链的旧 id 写回宏展开的节点，类型没变就原地改，而不是新建。
  * 触发器只认宏上的 id，或 path + method 唯一命中；不要因为整张图只剩一个触发器就占用它。
@@ -315,7 +306,7 @@ function stampHttpChain(flow, claimed, http, item, method, bundle, pushed) {
   }
 
   if (http.onError === false) return
-  const reachable = reachableIds(flow, trigger.id)
+  const reachable = reachableIds(flow, [trigger.id])
   const errors = (flow.nodes ?? []).filter(node => reachable.has(node.id)
     && node.data?.name === 'WebhookResponseNode'
     && node.data?.bundleName === bundleName
@@ -514,17 +505,9 @@ function describeCondition(field) {
   return Object.entries(show).map(([key, values]) => `${key}=${[].concat(values).join('|')}`).join(' 且 ')
 }
 
-/** 触发器在「由 Webhook 响应节点写回」模式下才要求每条路都走到应答。 */
-function waitsForResponse(node) {
-  const data = node?.data ?? {}
-  if (!data.isTrigger) return false
-  const mode = data.parameters?.responseMode ?? (data.name === 'WebhookTriggerNode' ? 'WebhookNode' : null)
-  return mode === 'WebhookNode'
-}
-
 /**
  * 从触发器往下走到 Webhook 响应为止，找出没有出边的出口：[{ node, exit }]。
- * 触发器自己的出口只在 customErrorOutput 打开时算（关着时引擎直接回标准错误）。
+ * Webhook 触发器的 Success 始终需要连线；customErrorOutput 关闭时引擎直接回标准错误。
  */
 function unansweredExits(trigger, flow, byId, lookup) {
   const result = []
@@ -534,13 +517,11 @@ function unansweredExits(trigger, flow, byId, lookup) {
     const node = queue.shift()
     if (node.data?.name === 'WebhookResponseNode') continue
     const outgoing = flow.edges.filter(edge => edge.source === node.id)
-    const checkExits = node !== trigger || trigger.data.parameters?.customErrorOutput === true
-    if (checkExits) {
-      const { schema, custom } = relationSchema(node, lookup)
-      const used = new Set(outgoing.flatMap(edge => (edge.data?.relations ?? []).map(rel => rel.name)))
-      for (const exit of [...(schema ?? []), ...custom]) {
-        if (exit?.name && !used.has(exit.name)) result.push({ node, exit: exit.name })
-      }
+    const { schema, custom } = relationSchema(node, lookup)
+    const used = new Set(outgoing.flatMap(edge => (edge.data?.relations ?? []).map(rel => rel.name)))
+    for (const exit of [...(schema ?? []), ...custom]) {
+      if (node === trigger && trigger.data.parameters?.customErrorOutput !== true && exit?.name !== 'Success') continue
+      if (exit?.name && !used.has(exit.name)) result.push({ node, exit: exit.name })
     }
     for (const edge of outgoing) {
       const next = byId.get(edge.target)
@@ -1494,7 +1475,7 @@ async function main() {
     const autoIds = autoPerSource(flow, byId, spec, keyToId, baseIds)
     expandPerSource(flow, byId, edgeById, spec, keyToId, newId, rows, order, autoIds)
     lintUnanswered(flow, byId, lookup, report)
-    for (const { where, message } of mergeWarnings(flow)) report.warn(where, message)
+    for (const { where, message } of [...pathWarnings(flow), ...mergeWarnings(flow)]) report.warn(where, message)
   }
   lintWrites(flow, report)
 

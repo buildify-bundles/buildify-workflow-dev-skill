@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "data": {
+    "bundleName": "buildify/core", "bundleVersion": "1.0.0", "name": "IfNode",
+    "schema": [
+      { "name": "True", "label": "是" },
+      { "name": "False", "label": "否" },
+      { "name": "Failure", "label": "失败" }
+    ]
+  }
+}

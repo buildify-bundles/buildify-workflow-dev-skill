@@ -4,6 +4,8 @@
  *
  *   node scripts/trial.mjs flow.json -p P --worker WKR [-w W] [--timeout 60] [--profile NAME]
  *        [--cases cases.json] [--base URL] [--request JSON] [--invalid JSON | --no-invalid] [--header "Name: value"]… [--manual]
+ *   node scripts/trial.mjs flow.json --cases cases.json --check-only
+ *   --check-only 本地核对节点、可达路径和断言写法，不连接服务器、不调用 CLI、不执行流程。
  *
  * 普通流程（定时、手动等）：直接 test-run，结果存 flow.json 同目录的 test-run.json。
  *
@@ -18,15 +20,17 @@
  *   触发器开了入站认证：用 --header 传用户提供的认证头；没有就加 --manual，脚本打印测试地址并等用户自己调用。
  *   不要猜密钥，也不要从凭证里取明文。
  *
- * --cases：按需求卡的验收用例核对业务结果（写法见 reference/design.md「验收用例」）。
+ * --cases：按需求卡的验收用例核对业务结果（写法见 reference/acceptance.md）。
  *   [{ "name": "查到订单", "request": { "pathParams": { "id": "1001" } },
- *      "expect": [{ "node": "查询订单", "exit": "Success", "path": "output.rowCount", "op": "gt", "value": 0 }],
+ *      "expect": [{ "node": "返回订单", "path": "output.statusCode", "value": 200 },
+ *                 { "node": "返回订单", "path": "output.body.data.0.order_no", "value": "1001" }],
  *      "notRun": ["参数错误"] }]
  *   node 写 summary 或 id；path 相对节点输出的 payload。op: eq ne gt gte lt lte contains exists notExists；
  *   只写 path = exists，写了 value 没写 op = eq。输出有多条时有一条符合就算通过。
  *   HTTP 流程每条用例各试跑一次（结果存 test-run-case-N.json），request 里写了的块（path / method / query / body / headers / pathParams）整块替换默认请求；
  *   有用例已经被校验拦下时不再另发不合法请求。定时、手动等流程只跑一次，所有用例核对同一份结果，不能写 request。
- *   测试环境调用方只看到接收确认；核对节点出口和输出，HTTP 应答节点还可核对 output 测试预览。
+ *   多 Webhook 入口逐条写 request.method 和 request.path，显式覆盖非法输入。测试环境调用方只看到接收确认。
+ *   等待应答时核对同一应答节点的 output.statusCode 和 output.body 业务字段，空响应、文件和重定向只要求状态码。
  *   试跑结束写 flow.json 旁的 acceptance.json（每条断言的期望和实际），并打印「证据:」行。不能和 --request 一起用。
  *
  * 流程里有写库、发消息、调外部接口的节点时，试跑会真的执行，跑之前先和用户确认用测试数据还是真实环境。
@@ -36,7 +40,8 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { CaseError, checkCase, loadCases } from './lib/cases.mjs'
+import { CaseError, checkCase, loadCases, webhookFor } from './lib/cases.mjs'
+import { reachableIds } from './lib/paths.mjs'
 import { CatalogError, runCliPayload } from './lib/catalog-store.mjs'
 import { printHelp } from './lib/help.mjs'
 import { out, runScript, writeJson } from './lib/run.mjs'
@@ -60,7 +65,7 @@ function parseJson(text, what) {
 function parseArgs(argv) {
   const args = {
     flow: null, project: null, worker: null, workflow: null, timeout: 60, profile: null, base: null,
-    cases: null, request: null, invalid: null, noInvalid: false, headers: {}, manual: false,
+    cases: null, checkOnly: false, request: null, invalid: null, noInvalid: false, headers: {}, manual: false,
   }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -76,6 +81,7 @@ function parseArgs(argv) {
     else if (arg === '--profile') args.profile = value()
     else if (arg === '--base') args.base = value().replace(/\/+$/, '')
     else if (arg === '--cases') args.cases = value()
+    else if (arg === '--check-only') args.checkOnly = true
     else if (arg === '--request') args.request = parseJson(value(), '--request')
     else if (arg === '--invalid') args.invalid = parseJson(value(), '--invalid')
     else if (arg === '--no-invalid') args.noInvalid = true
@@ -89,7 +95,8 @@ function parseArgs(argv) {
     else if (!args.flow) args.flow = arg
     else fail(`多余的参数: ${arg}`)
   }
-  if (!args.flow || !args.project || !args.worker) fail(`要有 flow.json、-p 和 --worker。${USAGE}`)
+  if (args.checkOnly && !args.cases) fail('--check-only 要带 --cases cases.json')
+  if (!args.flow || (!args.checkOnly && (!args.project || !args.worker))) fail(`要有 flow.json、-p 和 --worker。${USAGE}`)
   if (args.cases && args.request) fail('--cases 和 --request 不能一起用，请求写进用例的 request')
   if (!existsSync(args.flow)) fail(`找不到 ${args.flow}`)
   return args
@@ -135,12 +142,12 @@ function setPath(target, path, value) {
   current[parts.at(-1)] = value
 }
 
-function analyse(flow) {
-  const trigger = flow.nodes.find(node => node.data?.name === 'WebhookTriggerNode')
+function analyse(flow, trigger) {
   if (!trigger) return null
   const params = trigger.data.parameters ?? {}
   const methods = [].concat(params.methods ?? ['GET'])
-  const validators = flow.nodes.filter(node => node.data?.name === 'ValidateNode')
+  const reachable = reachableIds(flow, [trigger.id])
+  const validators = flow.nodes.filter(node => node.data?.name === 'ValidateNode' && reachable.has(node.id))
   const rules = validators.flatMap(node => (node.data.parameters?.rules ?? []).filter(rule => rule?.field))
   const byField = new Map()
   for (const rule of rules) {
@@ -325,13 +332,14 @@ function assertionRecord(assertion) {
 }
 
 /** 逐条跑用例并核对，返回 { passed, caught }：caught 表示有用例已经被校验节点拦下。 */
-async function runCases(args, cases, flow, folder, info, base) {
+async function runCases(args, cases, flow, folder, routes, base) {
   const marks = []
   const acceptance = { cases: [] }
   let caught = false
   let shared = null
   let explained = false
   for (const [index, item] of cases.entries()) {
+    const info = routes[index]
     const file = join(folder, info ? `test-run-case-${index + 1}.json` : 'test-run.json')
     let result = shared
     if (!result) {
@@ -341,11 +349,12 @@ async function runCases(args, cases, flow, folder, info, base) {
       if (!info) shared = result
     }
     if (info && invalidCaught(result.payload, info)) caught = true
-    const verdict = checkCase(item, result.payload, flow)
+    const verdict = checkCase(item, result.payload, flow, info?.trigger)
     marks.push(`${verdict.ok ? '✓' : '✗'} ${item.name}`)
     acceptance.cases.push({
       name: item.name,
       pass: verdict.ok,
+      problems: verdict.problems,
       request: result.sent ?? null,
       assertions: verdict.assertions.map(assertionRecord),
     })
@@ -373,8 +382,10 @@ async function main() {
   const args = parseArgs(process.argv.slice(2))
   const flow = JSON.parse(readFileSync(args.flow, 'utf8'))
   const folder = dirname(args.flow)
-  const info = analyse(flow)
-  const cases = args.cases ? loadCases(args.cases, flow, { http: Boolean(info) }) : null
+  const cases = args.cases ? loadCases(args.cases, flow) : null
+  if (args.checkOnly) return out(`用例预检: ${cases.length} 条通过，未执行流程。`)
+  const routes = (cases ?? [args]).map(item => analyse(flow, webhookFor(flow, item.request ?? {})))
+  const info = routes[0]
   const lines = []
 
   const local = localHostWarnings(flow)
@@ -385,8 +396,9 @@ async function main() {
 
   let base = null
   if (info) {
-    if (info.authType !== 'none' && !Object.keys(args.headers).length && !args.manual) {
-      out([...lines, `trial: 触发器开了入站认证（${info.authType}）。请用户提供认证头后用 --header 传入，或加 --manual 让用户自己调用测试地址。`])
+    const secured = routes.find(route => route.authType !== 'none')
+    if (secured && !Object.keys(args.headers).length && !args.manual) {
+      out([...lines, `trial: 触发器开了入站认证（${secured.authType}）。请用户提供认证头后用 --header 传入，或加 --manual 让用户自己调用测试地址。`])
       process.exit(3)
     }
     const workers = await runCliPayload(['project', 'workers', '-p', args.project], args.profile)
@@ -415,8 +427,11 @@ async function main() {
 
   if (cases) {
     out(lines)
-    const { passed, caught } = await runCases(args, cases, flow, folder, info, base)
+    const { passed, caught } = await runCases(args, cases, flow, folder, routes, base)
     if (!passed) process.exit(1)
+    if (new Set(routes.map(route => route?.trigger.id)).size > 1) {
+      return out('多入口用例仅执行已列出的请求，请按入口显式覆盖不合法请求。')
+    }
     if (!info || !info.validators.length || args.noInvalid || args.manual || caught) return
     process.exit(await tryInvalid(args, folder, info, base, defaultRequest(info)) === false ? 1 : 0)
   }
