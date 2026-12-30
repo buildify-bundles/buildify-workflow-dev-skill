@@ -139,7 +139,7 @@ node $S/release.mjs -p "$PROJ" -w "$WF" --worker "$WKR" --version-name v20261005
 
 - **换项目 / 换工作区**：没有移动流程的命令。按 [workspace.md](workspace.md)「把已有流程换到别的项目」在目标项目复制重建，原流程保留，问过用户才删。跨工作区时读源草稿用源 `--profile`，其余都用目标 `--profile`。
 - **改名**：`project update` / `workflow update` 必传 `-n`。用户没说要改简介就不传 `--remark`，原简介会留下。
-- **加服务器**：`assign-workers` 加的是绑定。流程已发布时顺带把**当前线上版本**发到新服务器（不是草稿），告诉用户这一点；草稿仍要按推荐循环 save-draft / 试跑 / deploy。`needDeploy: false` 表示没有新的部署。用户要看这次结果时再调一次 `workflow deployment -d`。
+- **加服务器**：`assign-workers` 加的是绑定。流程已发布时顺带把**当前线上版本**发到新服务器（不是草稿），告诉用户这一点；草稿仍要按推荐循环 save-draft /（业务改动时）试跑 / deploy。`needDeploy: false` 表示没有新的部署。用户要看这次结果时再调一次 `workflow deployment -d`。
 - **移除服务器**：`unassign-workers`。没发布过的立刻解绑；已发布的变成待移除并下线，绑定还在，服务器确认前 `workflow delete` 返回 409「当前流程存在关联部署服务器」。
 - **强制移除**：只在用户说明服务器已经不在、或普通移除一直停在待移除时才用 `force-unassign-workers`。它立刻删掉绑定，离线服务器下次同步时丢掉这个流程。
 - **删除**：`project delete` 在项目还有流程时返回 409「项目存在流程,请先删除流程」。要删流程就先移除服务器，待移除消不掉时再问要不要强制移除，然后才能 `workflow delete`。

@@ -17,7 +17,7 @@ description: >-
 
 # Buildify 流程编排
 
-用已安装的 Bundle 节点编排工作流：发现节点、写一份简表（spec）生成画布、校验、保存草稿、试跑，试跑通过后确认版本号再发布到已确认的服务器，并用表格汇报。
+用已安装的 Bundle 节点编排工作流：发现节点、写一份简表（spec）生成画布、校验、保存草稿。新建或改业务时带用例试跑，通过后确认版本号再发布；只改显示时默认不重测。用表格汇报。
 
 - 和 `buildify-bundle-dev` 分工：那个「做节点」，这个「用节点编流程」。
 - 唯一接口是 `buildify` CLI（PyPI 包 `buildify-cli`），机器可读输出加 `--json`。下文 `$S` 指 `<本 skill 目录>/scripts`（Node 18+，不用装依赖）。
@@ -40,22 +40,23 @@ description: >-
 - [ ] 5. 凭证：只问空槽，三选一（reference/credentials.md）
 - [ ] 6. 写 spec → node $S/build.mjs spec.json -o flow.json；WARNING 逐条处理（改已有先 get-draft → draft.mjs）
 - [ ] 7–8. node $S/ship.mjs flow.json -p P (-w W | --create 名称 --worker WKR)：check → validate → 保存
-- [ ] 9. 有写库 / 发消息 / 调外部接口时先确认用测试数据 → node $S/trial.mjs flow.json -p P -w W --worker WKR --cases cases.json（新建或改逻辑必带；用 acceptance.json 做证据汇报）
+- [ ] 9. 按 design.md「验收用例」决定是否试跑；要跑时先确认测试数据 → node $S/trial.mjs flow.json -p P -w W --worker WKR --cases cases.json（用 acceptance.json 做证据汇报）
 - [ ] 10. node $S/release.mjs --stamp → 点选确认版本号和说明 → node $S/release.mjs … --version-name V --remark … → 发布表
 ```
 
-- **0**：先查用户原文、文档、仓库和 `draft.mjs`，再用自己的话复述问题、交给谁、对方拿到后做什么，并点出一处可能理解成两件事的地方。没有会改变交付的歧义时，复述和需求卡同条发出就继续；有则只问这一个问题。只问会改变结果又查不到的缺口，其余写进卡片「默认」。**不编造**表名、字段名、接口地址和状态值。只改一两个参数、改名、重排不复述、不写卡。
+- **0**：先查用户原文、文档、仓库和 `draft.mjs`，再用自己的话复述问题、交给谁、对方拿到后做什么，并点出一处可能理解成两件事的地方。没有会改变交付的歧义时，复述和需求卡同条发出就继续；有则只问这一个问题。只问会改变结果又查不到的缺口，其余写进卡片「默认」。**不编造**表名、字段名、接口地址和状态值。只改显示、改名、重排、改一两个参数不复述、不写卡。
 - **1–5 缺什么才问什么**，同一次提问里问完（点选题规则见 workspace.md）。缺口没回复前不要 create / 保存 / 试跑 / 发布。prepare 输出里有 `Skill:` 一行时按 [update.md](reference/update.md) 处理。
 - **4**：先按 design.md「选节点」定每一步用什么：用户点名的 → 专用节点 → 同包 `…ApiCall` → `HttpRequestNode` → 补节点，JS 只做现成节点表达不了的计算和拼装；循环、分页、逐条处理、重试、限流先看「容易选错的场景」。`catalog.mjs fetch` 打印每个节点的 `icon` / `label` / 触发器、参数（必填、`uiComponent`、枚举、默认值、显示条件）、凭证槽和出口，写参数就照它；含义不清加 `--hints`。用 http 宏时不用拉 `WebhookTriggerNode` / `ValidateNode`，build 会自己补。
 - **7–8**：凭证选了「使用时再选」时加 `--credentials-later`。退出码 1 按输出改 spec 重跑 build 再 ship；4 是新建或保存失败（冲突时按输出用 `latest-draft.json` 重放）。新建用用户给的名称，没给就用展示过的建议名。
-- **9**：用例取自需求卡，每条至少核对一个业务字段（HTTP 还要核对应答节点的 `output.statusCode` / `output.body`）；过松的用例脚本会拒绝试跑。退出码 1 先分清是流程错还是用例错，流程错就改 spec 重来，不要放宽期望值。凭证选了「使用时再选」则停在草稿，不试跑。HTTP 流程退出码 5（地址不通）按 [http.md](reference/http.md) 问用户。
-- **10**：只在试跑通过（`--cases` 全部符合）、有验收证据表、且用户没选「只保存草稿」时进行。没带用例或只确认能跑通时不发布。见「发布与汇报」。
+- **9**：何时必须试跑、何时可跳过，见 [design.md](reference/design.md)「验收用例」。要跑时用例取自需求卡，每条至少核对一个业务字段（HTTP 还要核对应答节点的 `output.statusCode` / `output.body`）；过松的用例脚本会拒绝试跑。退出码 1 先分清是流程错还是用例错，流程错就改 spec 重来，不要放宽期望值。凭证选了「使用时再选」则停在草稿，不试跑。HTTP 流程退出码 5（地址不通）按 [http.md](reference/http.md) 问用户。
+- **10**：按「发布与汇报」。业务改动须 `--cases` 全部符合并附证据表；只改显示可跳过试跑后发布。用户选了「只保存草稿」则停。
 
 ## 按任务读取（勿一次全读）
 
 | 场景 | 读 |
 |---|---|
-| 新建流程或改业务逻辑：需求卡、业务步骤选节点、验收用例 | [reference/design.md](reference/design.md) |
+| 新建流程或改业务：需求卡、复述、选节点、验收用例 | [reference/design.md](reference/design.md) |
+| 只改显示（排版、分组、批注、`summary`、改名）：是否试跑、怎么汇报 | [reference/design.md](reference/design.md)「验收用例」、[reference/report.md](reference/report.md) |
 | 密钥、工作区、项目、服务器的选择与切换、复制到别的项目 | [reference/workspace.md](reference/workspace.md) |
 | spec 骨架：定时拉取推送、HTTP 接口、分支、改已有、多段、分组、事务与幂等 | [reference/recipes.md](reference/recipes.md) |
 | HTTP 接口规则（一个方法一条流程、跨域、认证、验签回调、入参校验）、访问地址、试跑 | [reference/http.md](reference/http.md) |
@@ -120,7 +121,7 @@ ship 输出的 ERROR 逐条改 spec 重跑，不要跳过校验直接试跑。**
 
 ## 发布与汇报
 
-试跑通过（`trial.mjs --cases` 退出 0，验收用例全部符合，汇报里附证据表）后才发布，发到步骤 3 确认的那台服务器。以下情况停在草稿，不问版本号、不发布：试跑失败或超时；没带用例或只确认能跑通；用户说先不发布；选了「只保存草稿」；凭证选了「使用时再选」。试跑后又改了画布，先 ship 再发布。
+新建或改业务时，试跑通过（`trial.mjs --cases` 退出 0，验收用例全部符合，汇报里附证据表）后才发布，发到步骤 3 确认的那台服务器。只改显示、且流程已经试跑通过或已经发布过时，保存后可跳过试跑，仍确认版本号后发布；汇报写明「本次只改了显示，未重新试跑」，不要写成验收通过，也不要贴旧证据表。以下情况停在草稿，不问版本号、不发布：试跑失败或超时；业务改动没带用例或只确认能跑通；用户说先不发布；选了「只保存草稿」；凭证选了「使用时再选」。试跑后又改了业务画布，先 ship 再试跑再发布；只改显示则 ship 后可发布。
 
 **先点选确认版本元数据。** 版本号用 `release.mjs --stamp` 的输出（确认当下的本地时间）；用户指定了就用他的，不要改成 `v1.0.0`，也不要省略。发布说明按本流程写一句。选项：按此发布（推荐）/ 发布，但不要说明 / 先不发布；要改时用户选「其他」写出来。未选择前不要发布。发布后**不要**再调 `workflow deployment` / `deployments` / `published`；失败时把服务器的 `message` 原样告诉用户。
 

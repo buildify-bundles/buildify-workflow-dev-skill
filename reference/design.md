@@ -1,6 +1,6 @@
 # 需求卡、选节点、验收用例
 
-写 spec 之前读这份：先用自己的话复述交付，再写需求卡、选节点，最后用用例和证据证明做到了。只改一两个参数、改名、重排这类小改动不复述、不写卡。
+写 spec 之前读这份：先用自己的话复述交付，再写需求卡、选节点，最后用用例和证据证明做到了。只改显示（排版、分组、批注、`summary`、改名）或改一两个参数这类小改动不复述、不写卡。改参数仍要试跑，见「验收用例」。
 
 ## 先复述
 
@@ -102,22 +102,26 @@
   { "name": "查到订单",
     "request": { "pathParams": { "id": "1001" } },
     "expect": [{ "node": "查询订单", "exit": "Success", "path": "output.rowCount", "op": "gt", "value": 0 },
-               { "node": "返回订单", "path": "output.statusCode", "value": 200 }],
+               { "node": "返回订单", "path": "output.statusCode", "value": 200 },
+               { "node": "返回订单", "path": "output.body.data", "op": "exists" }],
     "notRun": ["返回不存在", "参数错误"] },
   { "name": "订单不存在",
     "request": { "pathParams": { "id": "99999999" } },
-    "expect": [{ "node": "返回不存在", "path": "output.statusCode", "value": 404 }],
+    "expect": [{ "node": "返回不存在", "path": "output.statusCode", "value": 404 },
+               { "node": "返回不存在", "path": "output.body", "op": "exists" }],
     "notRun": ["查询订单", "返回订单"] },
   { "name": "编号不合法被拦下",
     "request": { "pathParams": { "id": "abc" } },
-    "expect": [{ "node": "参数错误", "path": "output.statusCode", "value": 400 }],
+    "expect": [{ "node": "参数错误", "path": "output.statusCode", "value": 400 },
+               { "node": "参数错误", "path": "output.body", "op": "exists" }],
     "notRun": ["查询订单"] }
 ]
 ```
 
 **写法**
 
-- 新建或改业务逻辑时，试跑必须带 `cases.json`；只改名、重排、改一两个参数可以不带。
+- 新建或改业务时，试跑必须带 `cases.json`。业务包括：参数、表达式、SQL、JS、路径、校验、分支条件；增删改节点、改出口或边、换节点类型；改凭证绑定。显示和业务混在一次改动里，按业务处理。
+- 只改显示时默认不试跑、不带用例：坐标、方向（横排 / 竖排）、整图或组内重排、分组框、批注 / 接口文档、节点 `summary`、分组标题、流程改名，且没有改执行节点的参数、凭证、连线、类型。用户说「试跑」「测一下」时仍要试跑。从未试跑通过且从未发布过的草稿，第一次发布仍要试跑。
 - 每条用例至少有一条 `expect` 写了 `path`，不能全都只写 `node`（脚本会拒绝试跑）。
 - HTTP 流程每条用例还要在 **Webhook 应答节点**上核对测试预览：`output.statusCode`，以及 `output.body` 里的业务字段（订单号、错误码等）。调用方在 `/@test` 上只看到「消息已经接收到」，业务结果以应答节点的预览为准。
 - 查库：`output.rowCount`、`output.data`；写库：`output.affectedRows`；分支除了 `notRun`，还要核对该支路上的业务值。

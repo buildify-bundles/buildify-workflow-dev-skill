@@ -76,7 +76,7 @@ spec 规则：
 - 同一资源还要 POST（如创建订单）时再写一个宏，另起一段或另建一条流程，见第 5 节，不要按 `msg.method` 分流。
 - 认证写宏的 `auth`，凭证写在宏节点的 `credentials`（槽 `httpBasicAuth` / `apiKey` / `jwtAuth`），按凭证三选一。
 - `jsonValue` 是 `JsonExpressionInput`：整字段 `"={{msg.xxx}}"` 保留类型，要拼字符串才写 `"=[{{msg.type}}] {{msg.title}}"`。改成纯文本响应（`outputType: text`，字段 `textValue`）时变量写 `{{msg.title}}`。
-- 试跑用 `trial.mjs`，会先测访问地址，再发正常和不合法两条请求，见 [http.md](http.md)；业务结果用 `--cases` 核对，见 [design.md](design.md)「验收用例」。
+- 试跑用 `trial.mjs --cases`，会先测访问地址，再按用例发请求，见 [http.md](http.md)；写法见 [design.md](design.md)「验收用例」。只改显示时默认不试跑。
 
 ## 3. 条件分支：必要时复制节点
 
@@ -100,6 +100,7 @@ spec 规则：
 - IfNode 的出口是 `True` / `False` / `Failure`（label「是」/「否」/「失败」），`BooleanExpressionInput` 直接写 SpEL，不要 `{{ }}` 和 `=` 前缀。
 - 两条支路都要应答时各放一个 `WebhookResponseNode`（两个 key）：应答节点只接一条入边，入边多于 1 条就是收口节点，build 会拆开并报 WARNING。同一个上游的几个出口接同一个应答时写在一条边里（`"False,Failure"`），这仍算一条入边。
 - 想让某个出口的分支在左（`TB`）或上（`LR`），就把它的边写在前面。
+- 这是分支写法示例。HTTP 入口优先用第 2 节的 `http` 宏，不要手写触发器；跨域默认关闭，不要把 `allowedOrigins` 写成 `*`。
 
 ## 4. 改已有流程
 
