@@ -59,9 +59,9 @@ spec 里写一条 `http` 宏（格式见 `build.mjs --help`），build 展开成
 node $S/trial.mjs flow.json -p "$PROJ" --worker "$WKR" -w "$WF" [--profile P]
 ```
 
-脚本按顺序做完：本机 / 内网地址预检 → 按 `project workers` 的 `accessUrls` 顺序测连接 → 后台 test-run 并向 `BASE/@test/<path>` 发正常请求（路径参数、必填字段按校验规则填示例值）→ 有校验节点时再发一条不合法请求，确认被校验节点拦下。这只说明流程能跑通；**业务对不对用 `--cases cases.json` 核对**，每条用例发一次自己的请求，再比对节点出口和输出，写法见 [design.md](design.md)「验收用例」。只想换一条请求看看时用 `--request '{"body":{…}}'`。
+脚本按顺序做完：本机 / 内网地址预检 → 按 `project workers` 的 `accessUrls` 顺序测连接 → 后台 test-run 并向 `BASE/@test/<path>` 发正常请求（路径参数、必填字段按校验规则填示例值）→ 有校验节点时再发一条不合法请求，确认被校验节点拦下。这只说明流程能跑通；**业务对不对用 `--cases cases.json` 核对**，每条用例发一次自己的请求，再比对节点出口和输出，写法见 [design.md](design.md)「验收用例」。每条 HTTP 用例要在 Webhook 应答节点上核对 `output.statusCode` 和 `output.body` 里的关键字段。试跑会写 `acceptance.json`，汇报里用 [report.md](report.md) 的验收证据表。只想换一条请求看看时用 `--request '{"body":{…}}'`。
 
 - **退出码 5（地址都不通或服务器离线）**：不要试跑，把输出里测过的地址和原因告诉用户，点选：我来填访问地址（选「其他」写上地址和端口，之后 `--base` 传入）/ 已处理，重新检测（推荐）/ 换一台服务器 / 先只保存草稿。「换一台」时新服务器还没绑定就先 `assign-workers`。用的不是控制台登记的地址时，汇报里提示到「节点管理」改访问地址。
 - **入站认证**：不要猜密钥、不要从凭证里取明文。请用户提供认证头后 `--header "Authorization: Bearer …"`，或加 `--manual`，脚本打印测试地址等用户自己调用。
-- 测试环境由引擎先回「消息已经接收到」，看不到业务正文，以节点结果为准。要看某个节点的输出用 `result.mjs test-run test-run.json --flow flow.json --node <id 或 summary> --path output.body`，不要把整份响应读进对话。
-- 按 [report.md](report.md)「试跑后」汇报，并写上验收结果和不合法请求是否被拦下。
+- 测试环境由引擎先回「消息已经接收到」，调用方看不到业务正文；`WebhookResponseNode` 会在 payload 写入 `output` 预览（`output.statusCode`、`output.body` 等），验收用例核对这里。要看某个节点的输出用 `result.mjs test-run test-run.json --flow flow.json --node <id 或 summary> --path output.body`，不要把整份响应读进对话。
+- 按 [report.md](report.md)「试跑后」汇报：验收一行、证据表、不合法请求是否被拦下。没有 `cases.json` 或未核对业务结果时不要发布。

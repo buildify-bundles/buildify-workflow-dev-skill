@@ -54,7 +54,27 @@ async function testRun(flow) {
       const exits = flow.edges.filter(edge => edge.source === current.id).flatMap(edge => edge.data.relations.map(item => item.name))
       if (!valid) relation = exits.includes('Invalid') ? 'Invalid' : 'Failure'
       payload = { ...input, output: { valid, errors: valid ? [] : [{ field: 'pathParams.id' }] } }
-    } else if (current.data.name === 'JsFunctionNode') payload = { id: input.pathParams?.id ?? null, count: 3 }
+    } else if (current.data.name === 'JsFunctionNode') payload = { ...input, id: input.pathParams?.id ?? null, count: 3 }
+    else if (current.data.name === 'WebhookResponseNode') {
+      const params = current.data.parameters ?? {}
+      const statusCode = params.options?.responseStatusCode ?? 200
+      let body = input
+      if (params.responseType === 'msg') body = input
+      else if (params.responseType === 'custom' && params.outputType === 'json' && params.jsonValue != null) {
+        const raw = String(params.jsonValue)
+        if (raw.includes('pathParams')) body = input.pathParams ?? input
+        else if (raw.includes('={{msg}}') || raw.trim() === '={{msg}}') body = input
+        else body = input
+      }
+      payload = {
+        ...input,
+        output: {
+          statusCode,
+          body,
+          contentType: params.outputType === 'json' ? 'application/json' : 'text/plain; charset=utf-8',
+        },
+      }
+    }
     nodes.push({ nodeId: current.id, status: 'completed', outputs: [{ relation, payload }] })
     for (const edge of flow.edges) {
       if (edge.source === current.id && edge.data.relations.some(item => item.name === relation)) {

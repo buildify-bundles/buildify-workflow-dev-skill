@@ -67,7 +67,7 @@ git -c protocol.version=1 clone https://gitee.com/buildify/buildify-workflow-dev
 | `scripts/build.mjs` | 按 spec 生成画布（id、目录字段、默认值、出口对象、凭证、分组、多段原点、http 宏）并排版，附本地预检（按显示条件查必填、SQL 风险、多处写库、JS 里写循环或必填校验）；`--base` 改已有草稿。格式看 `node scripts/build.mjs --help` |
 | `scripts/draft.mjs` | 把 `get-draft` 输出整理成 spec 视图（节点 id、改过的参数、边），改已有流程时代替读原始画布 |
 | `scripts/ship.mjs` | check → validate → 新建（可选）→ save-draft，一步完成 |
-| `scripts/trial.mjs` | 试跑；HTTP 流程自动测访问地址、发正常和不合法两条请求；`--cases cases.json` 按验收用例核对节点出口和输出 |
+| `scripts/trial.mjs` | 试跑；HTTP 流程自动测访问地址、发正常和不合法两条请求；`--cases cases.json` 核对业务值并写 `acceptance.json` 作证据 |
 | `scripts/release.mjs` | 生成默认版本号；deploy --wait 并打印发布摘要 |
 | `scripts/layout.mjs` | 排版脚本。`node scripts/layout.mjs flow.json [--direction TB\|LR] [--group <分组 id>] [-o out.json] [--check]` |
 | `scripts/check.mjs` | 保存前检查：一对节点一条边、边 `id`、出口数组与 `name` / `label`、节点图标对照目录。`node scripts/check.mjs flow.json --fetch [--fix]` |
@@ -140,4 +140,4 @@ raw.githubusercontent 有约 5 分钟 CDN 缓存，加上本地 24 小时缓存�
 
 ### Agent 会怎么做
 
-Agent 先把需求整理成一张短卡片（目标、规则、数据、异常、验收），再按业务步骤选节点，写一份简表交给脚本生成并排版画布、校验、保存草稿，按验收用例试跑，确认版本号后发布，只在影响结果的规则、服务器、凭证缺的时候问你。新建流程时每次都会让你点选项目（上次用的排第一），本机存了多个工作区的密钥时选项写成「工作区 / 项目」（工作区用控制台里的名称），不会默认建到当前工作区；创建前会说明建到哪个工作区和项目。要换项目或工作区直接说「换到 X 项目」「换到 emag 工作区」。默认竖排、不写接口文档和批注、只有特别复杂的流程才按功能模块分组、试跑通过后发布；要改就在需求里说「横排」「写一份接口文档」「按模块分组」「只保存草稿」。
+Agent 会先用你的话复述目标和交付，再整理需求卡，按业务步骤选节点并生成画布，按验收用例试跑并附证据表（已核对与未验证分开写）汇报，确认版本号后发布；只有会改变交付的歧义、或缺规则、服务器、凭证时才问你。新建流程时每次都会让你点选项目（上次用的排第一），本机存了多个工作区的密钥时选项写成「工作区 / 项目」（工作区用控制台里的名称），不会默认建到当前工作区；创建前会说明建到哪个工作区和项目。要换项目或工作区直接说「换到 X 项目」「换到 emag 工作区」。默认竖排、不写接口文档和批注、只有特别复杂的流程才按功能模块分组、试跑通过后发布；要改就在需求里说「横排」「写一份接口文档」「按模块分组」「只保存草稿」。

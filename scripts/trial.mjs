@@ -26,7 +26,8 @@
  *   只写 path = exists，写了 value 没写 op = eq。输出有多条时有一条符合就算通过。
  *   HTTP 流程每条用例各试跑一次（结果存 test-run-case-N.json），request 里写了的块（path / method / query / body / headers / pathParams）整块替换默认请求；
  *   有用例已经被校验拦下时不再另发不合法请求。定时、手动等流程只跑一次，所有用例核对同一份结果，不能写 request。
- *   测试环境不返回业务正文，核对的是节点出口和节点输出。不能和 --request 一起用。
+ *   测试环境调用方只看到接收确认；核对节点出口和输出，HTTP 应答节点还可核对 output 测试预览。
+ *   试跑结束写 flow.json 旁的 acceptance.json（每条断言的期望和实际），并打印「证据:」行。不能和 --request 一起用。
  *
  * 流程里有写库、发消息、调外部接口的节点时，试跑会真的执行，跑之前先和用户确认用测试数据还是真实环境。
  *
@@ -307,9 +308,26 @@ async function tryInvalid(args, folder, info, base, request) {
   return caught
 }
 
+function evidenceLine(assertion) {
+  const mark = assertion.pass ? '✓' : '✗'
+  return `  证据: ${mark} ${assertion.check} | 期望 ${assertion.expected} | 实际 ${assertion.actual}`
+}
+
+function assertionRecord(assertion) {
+  return {
+    type: assertion.type,
+    node: assertion.node,
+    check: assertion.check,
+    expected: assertion.expected,
+    actual: assertion.actual,
+    pass: assertion.pass,
+  }
+}
+
 /** 逐条跑用例并核对，返回 { passed, caught }：caught 表示有用例已经被校验节点拦下。 */
 async function runCases(args, cases, flow, folder, info, base) {
   const marks = []
+  const acceptance = { cases: [] }
   let caught = false
   let shared = null
   let explained = false
@@ -323,16 +341,31 @@ async function runCases(args, cases, flow, folder, info, base) {
       if (!info) shared = result
     }
     if (info && invalidCaught(result.payload, info)) caught = true
-    const problems = checkCase(item, result.payload, flow)
-    marks.push(`${problems.length ? '✗' : '✓'} ${item.name}`)
-    out([`用例 ${index + 1}「${item.name}」: ${problems.length ? '不符合' : '符合'}`, result.sent ? `  ${result.sent}` : null, ...problems.map(text => `  - ${text}`)])
-    if (problems.length && (info || !explained)) {
+    const verdict = checkCase(item, result.payload, flow)
+    marks.push(`${verdict.ok ? '✓' : '✗'} ${item.name}`)
+    acceptance.cases.push({
+      name: item.name,
+      pass: verdict.ok,
+      request: result.sent ?? null,
+      assertions: verdict.assertions.map(assertionRecord),
+    })
+    out([
+      `用例 ${index + 1}「${item.name}」: ${verdict.ok ? '符合' : '不符合'}`,
+      result.sent ? `  请求: ${result.sent}` : null,
+      ...verdict.assertions.map(evidenceLine),
+      ...verdict.problems.filter(text => !verdict.assertions.some(row => row.problem === text))
+        .map(text => `  - ${text}`),
+    ])
+    if (!verdict.ok && (info || !explained)) {
       out(runScript('result.mjs', ['test-run', file, '--flow', args.flow]).output)
       explained = true
     }
   }
   const passed = marks.filter(mark => mark.startsWith('✓')).length
-  out(`验收: ${marks.join('；')}（${passed}/${marks.length} 符合）`)
+  const line = `验收: ${marks.join('；')}（${passed}/${marks.length} 符合）`
+  acceptance.summary = { passed, total: marks.length, marks: line }
+  writeJson(join(folder, 'acceptance.json'), acceptance)
+  out(line)
   return { passed: passed === marks.length, caught }
 }
 

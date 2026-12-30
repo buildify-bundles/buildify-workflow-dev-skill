@@ -39,6 +39,16 @@ function findNodes(flow, ref) {
   return byId.length ? byId : nodes.filter(node => node.data.summary === ref)
 }
 
+function nodeIsWebhookResponse(flow, ref) {
+  return findNodes(flow, ref).some(node => node.data?.name === 'WebhookResponseNode')
+}
+
+function responsePreviewPath(path) {
+  if (!path) return false
+  const normalized = path.replace(/^msg\./, '')
+  return normalized === 'output.statusCode' || normalized.startsWith('output.body') || normalized.startsWith('output.')
+}
+
 /** 跑之前先把写法全查一遍：试跑会真的写库、发消息，不能跑到一半才发现用例写错。 */
 export function loadCases(file, flow, { http }) {
   let list
@@ -69,6 +79,9 @@ export function loadCases(file, flow, { http }) {
     if (!expects.length && !notRun.length) problems.push(`${where}: expect 和 notRun 至少写一个，否则没有东西可核对`)
     if (item.request !== undefined && !isObject(item.request)) problems.push(`${where}: request 要是对象`)
     if (item.request !== undefined && !http) problems.push(`${where}: 不是 HTTP 流程，request 不生效，去掉它`)
+
+    let hasValuePath = false
+    let hasResponsePreview = false
     for (const rule of expects) {
       if (!isObject(rule) || !rule.node) {
         problems.push(`${where}: expect 每项要写 node`)
@@ -79,8 +92,21 @@ export function loadCases(file, flow, { http }) {
       if (op && !OPS[op]) problems.push(`${where}: 不认识的 op ${op}（可用: ${Object.keys(OPS).join(' / ')}）`)
       else if (op && !rule.path) problems.push(`${where}: 「${rule.node}」写了 op 或 value，还要写 path`)
       else if (op && OPS[op][2] && rule.value === undefined) problems.push(`${where}: 「${rule.node}」的 ${op} 要写 value`)
+      if (rule.path) {
+        hasValuePath = true
+        if (http && nodeIsWebhookResponse(flow, rule.node) && responsePreviewPath(rule.path)) {
+          hasResponsePreview = true
+        }
+      }
     }
     for (const ref of notRun) checkNode(where, ref)
+
+    if (expects.length && !hasValuePath) {
+      problems.push(`${where}: 至少一条 expect 要写 path，不能全都只核对「执行到了」`)
+    }
+    if (http && expects.length && !hasResponsePreview) {
+      problems.push(`${where}: HTTP 流程要在 Webhook 应答节点上核对测试预览（如 output.statusCode 或 output.body 里的业务字段）`)
+    }
   })
   if (problems.length) throw new CaseError(`用例写法有问题，没有试跑:\n  - ${problems.join('\n  - ')}`)
   return list
@@ -93,45 +119,93 @@ function ruleOp(rule) {
   return rule.path ? 'exists' : null
 }
 
-function short(value) {
-  const text = value === undefined ? '没有这个字段' : JSON.stringify(value)
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text
+function formatValue(value) {
+  if (value === undefined) return '—'
+  const text = JSON.stringify(value)
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
 }
 
-function checkRule(rule, flow, ran) {
+function formatExpected(rule) {
+  const op = ruleOp(rule)
+  if (!op) {
+    if (rule.exit) return `执行且走 ${rule.exit}`
+    return '执行到该节点'
+  }
+  const [label, , needsValue] = OPS[op]
+  if (needsValue) return `${rule.path} ${label} ${formatValue(rule.value)}`
+  return `${rule.path} ${label}`
+}
+
+function ruleLabel(rule) {
+  const exit = rule.exit ? ` · ${rule.exit}` : ''
+  const op = ruleOp(rule)
+  if (!op) return `${rule.node}${exit} · 执行`
+  return `${rule.node}${exit} · ${rule.path}`
+}
+
+function evaluateRule(rule, flow, ran) {
   const ids = new Set(findNodes(flow, rule.node).map(node => node.id))
   const items = ran.filter(item => ids.has(item.nodeId))
-  if (!items.length) return `「${rule.node}」应该执行，实际没执行到`
+  const base = { type: 'expect', node: rule.node, check: ruleLabel(rule), expected: formatExpected(rule), actual: '—', pass: false }
+  if (!items.length) {
+    return { ...base, actual: '没执行到', problem: `「${rule.node}」应该执行，实际没执行到` }
+  }
   const outputs = items.flatMap(item => item.outputs ?? [])
   const onExit = rule.exit ? outputs.filter(output => output.relation === rule.exit) : outputs
   if (rule.exit && !onExit.length) {
     const actual = [...new Set(outputs.map(output => output.relation).filter(Boolean))].join('、') || '没有输出'
-    return `「${rule.node}」应该走 ${rule.exit}，实际走 ${actual}`
+    return { ...base, actual: `走 ${actual}`, problem: `「${rule.node}」应该走 ${rule.exit}，实际走 ${actual}` }
   }
   const op = ruleOp(rule)
-  if (!op) return null
+  if (!op) {
+    return { ...base, actual: rule.exit ? `走 ${rule.exit}` : '已执行', pass: true }
+  }
   const [label, test, needsValue] = OPS[op]
   const values = onExit.map(output => pick(output.payload, rule.path))
-  // 拆成多条输出时，有一条符合就算通过
-  if (values.some(value => test(value, rule.value)) || (!values.length && op === 'notExists')) return null
-  return `「${rule.node}」的 ${rule.path} 应该${label}${needsValue ? ` ${short(rule.value)}` : ''}，实际是 ${values.length ? values.slice(0, 3).map(short).join('、') : '没有输出'}`
+  const matched = values.find(value => test(value, rule.value))
+  const pass = matched !== undefined || (!values.length && op === 'notExists')
+  const actualText = values.length ? values.slice(0, 3).map(formatValue).join('、') : '没有输出'
+  const expectedText = formatExpected(rule)
+  if (pass) {
+    return { ...base, actual: matched !== undefined ? formatValue(matched) : actualText, pass: true }
+  }
+  return {
+    ...base,
+    actual: actualText,
+    problem: `「${rule.node}」的 ${rule.path} 应该${label}${needsValue ? ` ${formatValue(rule.value)}` : ''}，实际是 ${actualText}`,
+  }
 }
 
-/** 返回不符合的说明，空数组就是通过。payload 是 test-run 的整份响应。 */
+/** 返回 { ok, problems, assertions }。payload 是 test-run 的整份 CLI 响应。 */
 export function checkCase(item, payload, flow) {
-  const data = payload?.data
-  if (payload?.ok === false || !data) return [`试跑没有返回结果: ${payload?.msg ?? '没有 data'}`]
+  const assertions = []
   const problems = []
+  const data = payload?.data
+  if (payload?.ok === false || !data) {
+    problems.push(`试跑没有返回结果: ${payload?.msg ?? '没有 data'}`)
+    return { ok: false, problems, assertions }
+  }
   if (data.reason === 'timeout') problems.push('试跑超时')
   else if (data.success !== true) problems.push(`试跑没有成功（${data.reason ?? 'success 不是 true'}）`)
   const ran = Array.isArray(data.nodes) ? data.nodes : []
   for (const rule of item.expect ?? []) {
-    const problem = checkRule(rule, flow, ran)
-    if (problem) problems.push(problem)
+    const result = evaluateRule(rule, flow, ran)
+    assertions.push(result)
+    if (result.problem) problems.push(result.problem)
   }
   for (const ref of item.notRun ?? []) {
     const ids = new Set(findNodes(flow, ref).map(node => node.id))
-    if (ran.some(entry => ids.has(entry.nodeId))) problems.push(`「${ref}」不该执行，实际执行了`)
+    const executed = ran.some(entry => ids.has(entry.nodeId))
+    const row = {
+      type: 'notRun',
+      node: ref,
+      check: `${ref} · 不应执行`,
+      expected: '未执行',
+      actual: executed ? '执行了' : '未执行',
+      pass: !executed,
+    }
+    assertions.push(row)
+    if (executed) problems.push(`「${ref}」不该执行，实际执行了`)
   }
-  return problems
+  return { ok: problems.length === 0, problems, assertions }
 }

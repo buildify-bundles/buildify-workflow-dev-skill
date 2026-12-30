@@ -960,14 +960,20 @@ cat >"$OUT/timer.json" <<EOF
 EOF
 expect 0 "定时流程画布" node "$HERE/build.mjs" "$OUT/timer.json" -o "$OUT/timer-flow.json" --dir "$FIX/catalog"
 echo '[{"name":"统计出 3 条","expect":[{"node":"统计","exit":"Success","path":"count","value":3},{"node":"统计","path":"count","op":"gte","value":1}],"notRun":["告警"]}]' >"$OUT/timer-ok.json"
-echo '[{"name":"统计出 5 条","expect":[{"node":"统计","path":"count","value":5}]},{"name":"走了告警","expect":[{"node":"告警"}]},{"name":"没告警","notRun":["告警"]}]' >"$OUT/timer-bad.json"
+echo '[{"name":"统计出 5 条","expect":[{"node":"统计","path":"count","value":5}]},{"name":"走了告警","expect":[{"node":"告警","path":"count","value":3}]},{"name":"没告警","notRun":["告警"]}]' >"$OUT/timer-bad.json"
+echo '[{"name":"只有执行","expect":[{"node":"统计"}]}]' >"$OUT/timer-loose.json"
 echo '[{"name":"写错了","request":{},"expect":[{"node":"不存在"},{"node":"统计","path":"count","op":"like","value":1}]}]' >"$OUT/timer-typo.json"
 expect 0 "用例符合退出 0" trial "$OUT/timer-flow.json" --cases "$OUT/timer-ok.json"
 says "验收: ✓ 统计出 3 条（1/1 符合）"
+says "证据: ✓"
+: >"$FAKE_CLI_LOG"
+expect 3 "用例过松退出 3" trial "$OUT/timer-flow.json" --cases "$OUT/timer-loose.json"
+says "至少一条 expect 要写 path"
+runs 0 "用例过松时没有试跑"
 : >"$FAKE_CLI_LOG"
 expect 1 "用例不符合退出 1" trial "$OUT/timer-flow.json" --cases "$OUT/timer-bad.json"
-says "「统计」的 count 应该等于 5，实际是 3"
-says "「告警」应该执行，实际没执行到"
+says "证据: ✗ 统计 · count | 期望 count 等于 5 | 实际 3"
+says "证据: ✗ 告警 · count"
 says "验收: ✗ 统计出 5 条；✗ 走了告警；✓ 没告警（1/3 符合）"
 runs 1 "非 HTTP 流程只试跑一次"
 : >"$FAKE_CLI_LOG"
@@ -980,12 +986,22 @@ expect 0 "不带用例照常试跑" trial "$OUT/timer-flow.json"
 says "只确认能跑通"
 
 cat >"$OUT/http-cases.json" <<'EOF'
-[{"name":"查到订单","request":{"pathParams":{"id":"1001"}},"expect":[{"node":"返回结果","path":"pathParams.id","value":"1001"}],"notRun":["参数错误"]},
- {"name":"编号不合法被拦下","request":{"pathParams":{"id":"abc"}},"expect":[{"node":"参数错误"}],"notRun":["返回结果"]}]
+[{"name":"查到订单","request":{"pathParams":{"id":"1001"}},
+  "expect":[{"node":"返回结果","path":"output.statusCode","value":200},{"node":"返回结果","path":"pathParams.id","value":"1001"}],
+  "notRun":["参数错误"]},
+ {"name":"编号不合法被拦下","request":{"pathParams":{"id":"abc"}},
+  "expect":[{"node":"参数错误","path":"output.statusCode","value":400}],
+  "notRun":["返回结果"]}]
 EOF
 : >"$FAKE_CLI_LOG"
 expect 0 "HTTP 用例全部符合" trial "$OUT/two-exit.json" --cases "$OUT/http-cases.json"
 says "验收: ✓ 查到订单；✓ 编号不合法被拦下（2/2 符合）"
+says "output.statusCode"
+if node -e "const a=require('$OUT/acceptance.json'); process.exit(a.cases?.length===2 && a.summary.passed===2?0:1)"; then
+  echo "ok   acceptance.json 写入试跑证据"
+else
+  echo "FAIL acceptance.json 不对"; failures=$((failures + 1))
+fi
 runs 2 "用例已覆盖不合法请求时不再另发"
 expect 0 "HTTP 试跑认 Failure 拦截" trial "$OUT/two-exit.json"
 says "不合法请求: 已被校验节点拦下"
